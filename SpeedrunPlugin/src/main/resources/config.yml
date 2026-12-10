@@ -33,6 +33,9 @@ fireworks:
 
 # World settings / Настройки мира
 world:
+  # Generate isolated Overworld, Nether and End with a new seed for each round.
+  fresh-each-run: true
+
   # Set time to morning on game start / Установить утро при начале игры
   set-morning: true
   
@@ -69,3 +72,4 @@ modifiers:
     aggressive-animals: true
     hotbar-only: true
     elytra-mode: true
+

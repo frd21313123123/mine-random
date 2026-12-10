@@ -62,6 +62,9 @@ import net.md_5.bungee.api.chat.ClickEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.md_5.bungee.api.ChatMessageType;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
+import org.bukkit.event.EventPriority;
+import io.papermc.paper.event.player.PlayerInventorySlotChangeEvent;
 
 public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
@@ -82,8 +85,6 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     private boolean gameStarted = false; // True after countdown, false during countdown
     private Material targetItem = null;
     private long startTime = 0;
-    private BukkitTask inventoryCheckTask = null;
-    private BukkitTask timerDisplayTask = null;
     private BukkitTask tabUpdateTask = null;
     private BukkitTask modifierEnforcementTask = null;
     private BukkitTask timeControlTask = null;
@@ -130,8 +131,6 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     private final EnumSet<GameModifier> activeModifiers = EnumSet.noneOf(GameModifier.class);
 
     private List<Material> obtainableItemsCache = null;
-    private final Map<Material, Material> blockDropMapping = new HashMap<>();
-
     // World state (for time-related modifiers)
     private Long originalWorldTime = null;
     private Boolean originalDoDaylightCycle = null;
@@ -160,7 +159,6 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     private boolean easyMode;
 
     // Tracking
-    private final Map<UUID, Location> playerPlatforms = new HashMap<>();
     private final Set<UUID> fallingPlayers = new HashSet<>();
     private final Set<UUID> protectedPlayers = new HashSet<>();
     private final Set<UUID> activePlayers = new HashSet<>(); // Players still in the game
@@ -168,7 +166,18 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     // Pause state
     private boolean gamePaused = false;
-    private Location pauseBoxLocation = null;
+    private final Set<UUID> lobby = new LinkedHashSet<>();
+    private final Map<UUID, PlayerSnapshot> snapshots = new HashMap<>();
+    private final Map<UUID, List<BlockState>> capsuleBlocks = new HashMap<>();
+    private final Map<UUID, BukkitTask> protectionTasks = new HashMap<>();
+    private World gameWorld;
+    private RoundWorlds roundWorlds;
+    private long roundId;
+    private boolean winnerClaimed;
+    private boolean startQueued;
+    private WeatherSnapshot worldWeather;
+
+    private record WeatherSnapshot(boolean rain, boolean thunder, int weather, int thunderTicks, int clear) {}
     private final Map<UUID, Location> prePauseLocations = new HashMap<>();
     private final Map<UUID, GameMode> prePauseGameModes = new HashMap<>();
     private long pauseElapsedTime = 0; // Time elapsed before pause (for timer correction)
@@ -282,6 +291,9 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         stopGame();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (hasBackup(player)) restorePlayer(player);
+        }
         getLogger().info("SpeedrunPlugin disabled.");
     }
 
@@ -303,6 +315,10 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             if (name.contains("AIR") ||
                     name.equals("BARRIER") ||
                     name.equals("BEDROCK") ||
+                    name.equals("END_PORTAL_FRAME") ||
+                    name.equals("REINFORCED_DEEPSLATE") ||
+                    name.equals("PETRIFIED_OAK_SLAB") ||
+                    name.startsWith("INFESTED_") ||
                     name.contains("COMMAND_BLOCK") ||
                     name.contains("STRUCTURE") ||
                     name.contains("JIGSAW") ||
@@ -629,7 +645,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        World world = Bukkit.getWorlds().get(0);
+        World world = gameWorld;
+        if (world == null) return;
         if (originalDoDaylightCycle != null) {
             world.setGameRule(GameRule.DO_DAYLIGHT_CYCLE, originalDoDaylightCycle);
         }
@@ -637,6 +654,14 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             world.setTime(originalWorldTime);
         }
 
+        if (worldWeather != null) {
+            world.setStorm(worldWeather.rain());
+            world.setThundering(worldWeather.thunder());
+            world.setWeatherDuration(worldWeather.weather());
+            world.setThunderDuration(worldWeather.thunderTicks());
+            world.setClearWeatherDuration(worldWeather.clear());
+            worldWeather = null;
+        }
         originalDoDaylightCycle = null;
         originalWorldTime = null;
     }
@@ -657,7 +682,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 if (gamePaused)
                     return;
 
-                for (Player player : Bukkit.getOnlinePlayers()) {
+                for (Player player : roundPlayers()) {
                     if (activeModifiers.contains(GameModifier.HOTBAR_ONLY)) {
                         enforceHotbarOnly(player);
                     }
@@ -680,8 +705,6 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     }
 
     private void cleanupModifiers() {
-        boolean lunarGravity = activeModifiers.contains(GameModifier.LUNAR_GRAVITY);
-
         if (modifierEnforcementTask != null) {
             modifierEnforcementTask.cancel();
             modifierEnforcementTask = null;
@@ -701,15 +724,6 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         if (elytraTimerTask != null) {
             elytraTimerTask.cancel();
             elytraTimerTask = null;
-        }
-
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            removeHotbarOnlyLock(player);
-
-            if (lunarGravity) {
-                player.removePotionEffect(PotionEffectType.JUMP_BOOST);
-                player.removePotionEffect(PotionEffectType.SLOW_FALLING);
-            }
         }
 
         landedFromCapsule.clear();
@@ -1025,7 +1039,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 if (gamePaused)
                     return;
 
-                for (World world : Bukkit.getWorlds()) {
+                for (World world : roundWorlds()) {
                     for (Item item : world.getEntitiesByClass(Item.class)) {
                         if (item.isOnGround()) {
                             continue;
@@ -1072,8 +1086,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     });
                 }
 
-                for (World world : Bukkit.getWorlds()) {
-                    List<Player> players = world.getPlayers();
+                for (World world : roundWorlds()) {
+                    List<Player> players = world.getPlayers().stream().filter(SpeedrunPlugin.this::isRoundPlayer).toList();
                     if (players.isEmpty()) {
                         continue;
                     }
@@ -1145,7 +1159,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
                 long currentTime = System.currentTimeMillis();
 
-                for (Player player : Bukkit.getOnlinePlayers()) {
+                for (Player player : roundPlayers()) {
                     if (!activePlayers.contains(player.getUniqueId())) {
                         continue;
                     }
@@ -1524,13 +1538,41 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
         if (args.length < 1) {
             // Open GUI if no args
-            openConfigMenu((Player) sender);
+            if (sender.hasPermission("speedrun.use")) {
+                openConfigMenu((Player) sender);
+            } else {
+                sender.sendMessage(getMessage("join-help"));
+            }
             return true;
         }
 
-        String subCommand = args[0].toLowerCase();
+        String subCommand = args[0].toLowerCase(Locale.ROOT);
+        if (!Set.of("join", "leave", "status").contains(subCommand) && !sender.hasPermission("speedrun.use")) {
+            sender.sendMessage(getMessage("no-admin"));
+            return true;
+        }
 
         switch (subCommand) {
+            case "join":
+                if (gameActive || hasBackup((Player) sender)) {
+                    sender.sendMessage(getMessage("game-already-running"));
+                    return true;
+                }
+                lobby.add(((Player) sender).getUniqueId());
+                sender.sendMessage(getMessage("lobby-joined"));
+                return true;
+            case "leave":
+                Player leaving = (Player) sender;
+                lobby.remove(leaving.getUniqueId());
+                if (activePlayers.remove(leaving.getUniqueId())) {
+                    releasePlayer(leaving);
+                    afterPlayerLeaves();
+                }
+                sender.sendMessage(getMessage("lobby-left"));
+                return true;
+            case "status":
+                sender.sendMessage(getMessage("lobby-status", "count", gameActive ? activePlayers.size() : lobby.size()));
+                return true;
             case "stop":
                 if (!gameActive) {
                     sender.sendMessage(getMessage("game-not-running"));
@@ -1569,7 +1611,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 return true;
 
             case "start":
-                if (gameActive) {
+                if (gameActive || startQueued) {
                     sender.sendMessage(getMessage("game-already-running"));
                     return true;
                 }
@@ -1579,7 +1621,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     return true;
                 }
 
-                String itemArg = args[1].toLowerCase();
+                String itemArg = args[1].toLowerCase(Locale.ROOT);
 
                 // Check for random mode
                 if (itemArg.equals("random") || itemArg.equals("случайный")) {
@@ -1587,9 +1629,12 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     targetItem = obtainable.get(random.nextInt(obtainable.size()));
                     sender.sendMessage(getMessage("random-item-selected", "item", formatItemName(targetItem)));
                 } else {
-                    String itemId = itemArg.replace("minecraft:", "").toUpperCase();
+                    String itemId = itemArg.replace("minecraft:", "").toUpperCase(Locale.ROOT);
                     try {
                         targetItem = Material.valueOf(itemId);
+                        if (!getAllObtainableItems().contains(targetItem)) {
+                            throw new IllegalArgumentException("Invalid goal");
+                        }
                     } catch (IllegalArgumentException e) {
                         sender.sendMessage(getMessage("unknown-item", "item", args[1]));
                         sender.sendMessage(getMessage("check-item-id"));
@@ -1602,11 +1647,12 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     return true;
                 }
 
-                startPreGame();
+                Player host = (Player) sender;
+                queueStart(host);
                 return true;
 
             default:
-                sender.sendMessage("§cИспользование: /speedrun <start|stop|pause|resume|menu>");
+                sender.sendMessage(getMessage("join-help"));
                 return true;
         }
     }
@@ -1617,30 +1663,18 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
         if (command.getName().equalsIgnoreCase("speedrun")) {
             if (args.length == 1) {
-                // First argument: item name or "random"
-                String input = args[0].toLowerCase();
-
-                // Add special options
-                if ("random".startsWith(input)) {
-                    completions.add("random");
+                String input = args[0].toLowerCase(Locale.ROOT);
+                List<String> commands = new ArrayList<>(List.of("join", "leave", "status"));
+                if (sender.hasPermission("speedrun.use")) {
+                    commands.addAll(List.of("start", "stop", "pause", "resume", "menu"));
                 }
-                if ("случайный".startsWith(input)) {
-                    completions.add("случайный");
-                }
-
-                // Add material names (limited to first 50 matches for performance)
-                int count = 0;
-                for (Material material : Material.values()) {
-                    if (!material.isItem() || material.isLegacy())
-                        continue;
-                    String name = material.name().toLowerCase();
-                    if (name.startsWith(input)) {
-                        completions.add(name);
-                        count++;
-                        if (count >= 50)
-                            break;
-                    }
-                }
+                return commands.stream().filter(s -> s.startsWith(input)).toList();
+            } else if (args.length == 2 && args[0].equalsIgnoreCase("start")
+                    && sender.hasPermission("speedrun.use")) {
+                String input = args[1].toLowerCase(Locale.ROOT);
+                if ("random".startsWith(input)) completions.add("random");
+                getAllObtainableItems().stream().map(m -> m.name().toLowerCase(Locale.ROOT))
+                        .filter(n -> n.startsWith(input)).limit(50).forEach(completions::add);
             } else if (args.length == 3 && args[0].equalsIgnoreCase("start")) {
                 // Third argument for start: modifier
                 String input = args[2].toLowerCase();
@@ -1660,42 +1694,90 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         return completions;
     }
 
-    private void startPreGame() {
+    private void queueStart(Player host) {
+        startQueued = true;
+        Bukkit.getScheduler().runTask(this, () -> {
+            startQueued = false;
+            host.closeInventory();
+            startPreGame(host);
+        });
+    }
+
+    private void startPreGame(Player host) {
+        if (gameActive || !host.isOnline() || host.isDead() || hasBackup(host)) {
+            return;
+        }
+
+        if (activeModifiers.contains(GameModifier.ELYTRA_MODE)
+                && (targetItem == Material.ELYTRA || targetItem == Material.FIREWORK_ROCKET)) {
+            activeModifiers.remove(GameModifier.ELYTRA_MODE);
+        }
+        gameWorld = host.getWorld();
+        if (!getConfig().getBoolean("world.fresh-each-run", true) && gameWorld.getEnvironment() != World.Environment.NORMAL) {
+            host.sendMessage(getMessage("overworld-only"));
+            gameWorld = null;
+            return;
+        }
+
+        lobby.add(host.getUniqueId());
+        List<Player> ready = lobby.stream().map(Bukkit::getPlayer).filter(Objects::nonNull)
+                .filter(p -> p.isOnline() && !p.isDead() && !hasBackup(p))
+                .toList();
+        lobby.clear();
+        roundId++;
         gameActive = true;
+        winnerClaimed = false;
         landedFromCapsule.clear();
         lastAggressiveAnimalHit.clear();
 
-        World world = Bukkit.getWorlds().get(0);
-
-        applyTimeModifier(world);
-
-        // Set clear weather
-        world.setStorm(false);
-        world.setThundering(false);
-        world.setWeatherDuration(999999);
-
-        // Teleport all players to sky platforms
-        teleportPlayersToSkyPlatforms(world);
-
-        // Heal and feed all players
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            player.setHealth(player.getAttribute(Attribute.GENERIC_MAX_HEALTH).getValue());
-            player.setFoodLevel(20);
-            player.setSaturation(20f);
-            player.getInventory().clear();
-            player.getInventory().setHelmet(null);
-            player.getInventory().setChestplate(null);
-            player.getInventory().setLeggings(null);
-            player.getInventory().setBoots(null);
-            player.getInventory().setItemInOffHand(null);
-            player.setExp(0);
-            player.setLevel(0);
-
-            // Add for Adventure Mode initially (while on platform)
-            player.setGameMode(GameMode.ADVENTURE);
-
-            // Add fall protection initially (safe while on platform)
-            protectedPlayers.add(player.getUniqueId());
+        try {
+            if (getConfig().getBoolean("world.fresh-each-run", true)) {
+                host.sendMessage(getMessage("generating-world"));
+                roundWorlds = new RoundWorlds(this);
+                gameWorld = roundWorlds.create();
+            }
+            for (Player player : ready) {
+                Location ground = findSafeLocation(gameWorld);
+                if (ground == null) {
+                    throw new IllegalStateException("No safe capsule location");
+                }
+                Location center = new Location(gameWorld, ground.getBlockX(), platformHeight, ground.getBlockZ());
+                player.closeInventory();
+                UUID id = player.getUniqueId();
+                PlayerSnapshot saved = PlayerSnapshot.capture(player);
+                saved.save(getDataFolder(), id);
+                snapshots.put(id, saved);
+                activePlayers.add(id);
+                createPlatform(id, center);
+                player.setGameMode(GameMode.ADVENTURE);
+                if (!player.teleport(center.clone().add(0.5, 1, 0.5))) {
+                    throw new IllegalStateException("Capsule teleport cancelled for " + player.getName());
+                }
+                player.getInventory().clear();
+                player.getActivePotionEffects().forEach(e -> player.removePotionEffect(e.getType()));
+                player.setHealth(player.getAttribute(Attribute.MAX_HEALTH).getValue());
+                player.setFoodLevel(20);
+                player.setSaturation(20f);
+                player.setExhaustion(0);
+                player.setFireTicks(0);
+                player.setFallDistance(0);
+                player.setExp(0);
+                player.setLevel(0);
+                player.setTotalExperience(0);
+                protectedPlayers.add(id);
+            }
+            storeWorldState(gameWorld);
+            worldWeather = new WeatherSnapshot(gameWorld.hasStorm(), gameWorld.isThundering(),
+                    gameWorld.getWeatherDuration(), gameWorld.getThunderDuration(), gameWorld.getClearWeatherDuration());
+            applyTimeModifier(gameWorld);
+            gameWorld.setStorm(false);
+            gameWorld.setThundering(false);
+            gameWorld.setWeatherDuration(999999);
+        } catch (RuntimeException | java.io.IOException e) {
+            getLogger().log(java.util.logging.Level.WARNING, "Could not start round; restoring players", e);
+            stopGame();
+            host.sendMessage(getMessage("start-failed"));
+            return;
         }
 
         broadcastTitle(getMessage("game-title"), getMessage("game-subtitle", "item", formatItemName(targetItem)), 10,
@@ -1708,8 +1790,6 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         if (!activeModifiers.isEmpty()) {
             broadcastMessage(getMessage("modifier-selected", "modifier", getModifierDisplayName()));
         }
-
-        broadcastMessage(getMessage("game-start-message"));
 
         // Start tab update
         startTabUpdate();
@@ -1727,6 +1807,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     cancel();
                     return;
                 }
+
+                if (gamePaused) return;
 
                 if (countdown <= 0) {
                     cancel();
@@ -1746,34 +1828,17 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         }.runTaskTimer(this, 0L, 20L);
     }
 
-    private void teleportPlayersToSkyPlatforms(World world) {
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            Location safeLoc = findSafeLocation(world);
-
-            int x = safeLoc.getBlockX();
-            int z = safeLoc.getBlockZ();
-            int y = platformHeight; // High in the sky
-
-            Location platformCenter = new Location(world, x, y, z);
-
-            // Create platform (5x5 glass)
-            createPlatform(world, x, y, z);
-
-            // Store platform location for removal later
-            playerPlatforms.put(player.getUniqueId(), platformCenter);
-
-            // Teleport player on top of platform
-            Location playerLoc = new Location(world, x + 0.5, y + 1, z + 0.5);
-            player.teleport(playerLoc);
-            player.sendMessage(getMessage("teleport-message", "x", x, "z", z));
-        }
-    }
-
     private Location findSafeLocation(World world) {
-        int attempts = 100;
+        int attempts = 30;
         while (attempts > 0) {
-            int x = random.nextInt(spawnRange * 2) - spawnRange;
-            int z = random.nextInt(spawnRange * 2) - spawnRange;
+            int radius = Math.max(1, Math.min(spawnRange, 100000));
+            Location spawn = world.getSpawnLocation();
+            int x = spawn.getBlockX() + random.nextInt(radius * 2) - radius;
+            int z = spawn.getBlockZ() + random.nextInt(radius * 2) - radius;
+            if (!world.getWorldBorder().isInside(new Location(world, x + 0.5, platformHeight, z + 0.5))) {
+                attempts--;
+                continue;
+            }
 
             // Check biome
             org.bukkit.block.Biome biome = world.getBiome(x, 64, z); // check biome at sea level
@@ -1781,8 +1846,9 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 attempts--;
                 continue;
             }
-            String biomeName = biome.name();
-            if (biomeName.contains("OCEAN") || biomeName.contains("RIVER")) {
+            String biomeName = biome.getKey().getKey().toUpperCase(Locale.ROOT);
+            if (getConfig().getBoolean("world.avoid-oceans", true)
+                    && (biomeName.contains("OCEAN") || biomeName.contains("RIVER"))) {
                 attempts--;
                 continue;
             }
@@ -1790,12 +1856,12 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             // Check ground block (highest block)
             int y = world.getHighestBlockYAt(x, z);
             // safe check if y is valid
-            if (y <= world.getMinHeight()) {
+            if (y <= world.getMinHeight() || y >= platformHeight || !canPlaceCapsule(world, x, z)) {
                 attempts--;
                 continue;
             }
             Material block = world.getBlockAt(x, y, z).getType();
-            if (block == Material.WATER || block == Material.LAVA) {
+            if (block == Material.LAVA || (block == Material.WATER && getConfig().getBoolean("world.avoid-water", true))) {
                 attempts--;
                 continue;
             }
@@ -1803,64 +1869,50 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             return new Location(world, x, y, z);
         }
 
-        // Fallback if no safe location found
-        return new Location(world, 0, 64, 0);
+        return null;
     }
 
-    private void createPlatform(World world, int centerX, int centerY, int centerZ) {
-        // Create a 3x3x4 glass capsule (enclosed on all sides except the top for
-        // visibility)
-        // Floor (Y)
-        for (int x = centerX - 1; x <= centerX + 1; x++) {
-            for (int z = centerZ - 1; z <= centerZ + 1; z++) {
-                world.getBlockAt(x, centerY, z).setType(Material.GLASS);
+    private boolean canPlaceCapsule(World world, int centerX, int centerZ) {
+        if (platformHeight < world.getMinHeight() || platformHeight + 3 >= world.getMaxHeight()) return false;
+        for (int y = 0; y <= 3; y++) {
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    if (!world.getBlockAt(centerX + x, platformHeight + y, centerZ + z).getType().isAir()) return false;
+                }
             }
         }
-        // Walls (Y+1, Y+2)
-        for (int y = centerY + 1; y <= centerY + 2; y++) {
-            for (int x = centerX - 1; x <= centerX + 1; x++) {
-                for (int z = centerZ - 1; z <= centerZ + 1; z++) {
-                    // Only set walls (edges), leave interior air
-                    if (x == centerX - 1 || x == centerX + 1 || z == centerZ - 1 || z == centerZ + 1) {
-                        world.getBlockAt(x, y, z).setType(Material.GLASS);
+        return true;
+    }
+
+    private void createPlatform(UUID id, Location center) {
+        List<BlockState> blocks = new ArrayList<>();
+        capsuleBlocks.put(id, blocks);
+        for (int y = 0; y <= 3; y++) {
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    if (y == 0 || y == 3 || x != 0 || z != 0) {
+                        Block block = center.clone().add(x, y, z).getBlock();
+                        blocks.add(block.getState());
+                        block.setType(Material.GLASS, false);
                     }
                 }
             }
         }
-        // Ceiling (Y+3)
-        for (int x = centerX - 1; x <= centerX + 1; x++) {
-            for (int z = centerZ - 1; z <= centerZ + 1; z++) {
-                world.getBlockAt(x, centerY + 3, z).setType(Material.GLASS);
-            }
-        }
     }
 
-    private void removePlatform(World world, int centerX, int centerY, int centerZ) {
-        // Remove the entire capsule (floor, walls, ceiling)
-        for (int y = centerY; y <= centerY + 3; y++) {
-            for (int x = centerX - 1; x <= centerX + 1; x++) {
-                for (int z = centerZ - 1; z <= centerZ + 1; z++) {
-                    world.getBlockAt(x, y, z).setType(Material.AIR);
-                }
-            }
+    private void removePlatform(UUID id) {
+        List<BlockState> blocks = capsuleBlocks.remove(id);
+        if (blocks == null) return;
+        for (BlockState state : blocks) {
+            if (state.getBlock().getType() == Material.GLASS) state.update(true, false);
         }
     }
 
     private void removePlatformsAndStart() {
-        World world = Bukkit.getWorlds().get(0);
-
-        // Remove all platforms
-        for (Map.Entry<UUID, Location> entry : playerPlatforms.entrySet()) {
-            Location loc = entry.getValue();
-            removePlatform(world, loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
-        }
-
-        playerPlatforms.clear();
+        for (UUID id : List.copyOf(capsuleBlocks.keySet())) removePlatform(id);
         fallingPlayers.clear();
 
-        // Mark ALL online players as falling and protected
-        // This ensures everyone is covered even if they glitched or joined late
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        for (Player player : roundPlayers()) {
             fallingPlayers.add(player.getUniqueId());
             protectedPlayers.add(player.getUniqueId());
 
@@ -1883,8 +1935,6 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     false,
                     false));
 
-            // Add to active players list
-            activePlayers.add(player.getUniqueId());
         }
 
         // Store initial player count for last-man-standing logic
@@ -1892,7 +1942,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         gameStarted = true;
 
         // Play start sound
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        for (Player player : roundPlayers()) {
             player.playSound(player.getLocation(), Sound.ENTITY_ENDER_DRAGON_GROWL, 1.0f, 1.0f);
         }
 
@@ -1902,28 +1952,24 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
         startTime = System.currentTimeMillis();
 
-        // Start inventory check task (every second)
-        inventoryCheckTask = new BukkitRunnable() {
-            @Override
-            public void run() {
-                if (!gameActive) {
-                    cancel();
-                    return;
-                }
-                if (gamePaused)
-                    return;
+    }
 
-                for (Player player : Bukkit.getOnlinePlayers()) {
-                    if (player.getInventory().contains(targetItem)) {
-                        playerWins(player);
-                        cancel();
-                        return;
-                    }
-                }
-            }
-        }.runTaskTimer(this, 20L, 20L);
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onGoalInventoryChange(PlayerInventorySlotChangeEvent event) {
+        Player player = event.getPlayer();
+        ItemStack arriving = event.getNewItemStack();
+        if (!gameStarted || gamePaused || winnerClaimed || !isRoundPlayer(player) || arriving == null
+                || arriving.getAmount() <= 0 || arriving.getType() != targetItem
+                || (event.getOldItemStack() != null && event.getOldItemStack().getType() == targetItem)) return;
 
-        // Timer display task removed as requested
+        winnerClaimed = true;
+        long currentRound = roundId;
+        long elapsed = System.currentTimeMillis() - startTime;
+        Location finish = player.getLocation();
+        // Keep the first observed change; don't mutate inventory within the slot callback.
+        Bukkit.getScheduler().runTask(this, () -> {
+            if (gameActive && currentRound == roundId) finishWinner(player, false, elapsed, finish);
+        });
     }
 
     private void startTabUpdate() {
@@ -1932,7 +1978,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             public void run() {
                 if (!gameActive) {
                     // Clear tab when game ends
-                    for (Player player : Bukkit.getOnlinePlayers()) {
+                    for (Player player : roundPlayers()) {
                         player.setPlayerListHeaderFooter("", "");
                     }
                     cancel();
@@ -1945,10 +1991,10 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 String header = getMessage("tab-header", "item", formatItemName(targetItem), "modifier",
                         getModifierDisplayName());
                 int activeCount = activePlayers.size();
-                int totalCount = Bukkit.getOnlinePlayers().size();
+                int totalCount = initialPlayerCount > 0 ? initialPlayerCount : activeCount;
                 String footer = getMessage("tab-footer", "time", time, "active", activeCount, "total", totalCount);
 
-                for (Player player : Bukkit.getOnlinePlayers()) {
+                for (Player player : roundPlayers()) {
                     player.setPlayerListHeaderFooter(header, footer);
                 }
             }
@@ -1964,7 +2010,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             if (event.getCurrentItem().getType() == Material.GRAY_STAINED_GLASS_PANE)
                 return;
 
-            Player player = (Player) event.getWhoClicked();
+            if (!(event.getWhoClicked() instanceof Player player) || !player.hasPermission("speedrun.use")
+                    || event.getClickedInventory() != event.getView().getTopInventory()) return;
             int slot = event.getSlot();
 
             // Item selection
@@ -2020,13 +2067,11 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
             // Start button
             if (slot == SLOT_START) {
-                if (gameActive) {
+                if (gameActive || startQueued) {
                     player.sendMessage(getMessage("game-already-running"));
-                    player.closeInventory();
+                    Bukkit.getScheduler().runTask(this, () -> player.closeInventory());
                     return;
                 }
-
-                player.closeInventory();
 
                 // Configure game based on pending settings
                 if (pendingRandomItem) {
@@ -2050,13 +2095,18 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     activeModifiers.add(pendingSpecificModifier);
                 }
 
-                startPreGame();
+                queueStart(player);
                 return;
             }
 
             return;
         }
 
+        if (!(event.getWhoClicked() instanceof Player participant) || !isRoundPlayer(participant)) return;
+        if (gamePaused) {
+            event.setCancelled(true);
+            return;
+        }
         // Prevent removing elytra in ELYTRA_MODE
         if (gameActive && gameStarted && activeModifiers.contains(GameModifier.ELYTRA_MODE)) {
             if (event.getWhoClicked() instanceof Player) {
@@ -2136,6 +2186,11 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onInventoryDrag(InventoryDragEvent event) {
+        if (!(event.getWhoClicked() instanceof Player participant) || !isRoundPlayer(participant)) return;
+        if (gamePaused) {
+            event.setCancelled(true);
+            return;
+        }
         if (!gameActive || !activeModifiers.contains(GameModifier.HOTBAR_ONLY)) {
             return;
         }
@@ -2154,11 +2209,18 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onSwapHandItems(PlayerSwapHandItemsEvent event) {
+        if (!(isRoundPlayer(event.getPlayer()))) return;
+        if (gamePaused) { event.setCancelled(true); return; }
         // Allow hand swapping during the game - offhand is not blocked
     }
 
     @EventHandler
     public void onEntityPickupItem(EntityPickupItemEvent event) {
+        if (!(event.getEntity() instanceof Player runner && isRoundPlayer(runner))) return;
+        if (gamePaused) {
+            event.setCancelled(true);
+            return;
+        }
         if (!gameActive || !activeModifiers.contains(GameModifier.HOTBAR_ONLY)) {
             return;
         }
@@ -2177,6 +2239,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onItemConsume(PlayerItemConsumeEvent event) {
+        if (!(isRoundPlayer(event.getPlayer()))) return;
         if (!gameActive || !activeModifiers.contains(GameModifier.VEGETARIAN_ONLY)) {
             return;
         }
@@ -2194,6 +2257,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onPlayerBedEnter(PlayerBedEnterEvent event) {
+        if (!(isRoundPlayer(event.getPlayer()))) return;
         if (!gameActive || !activeModifiers.contains(GameModifier.INFINITE_NIGHT)) {
             return;
         }
@@ -2202,64 +2266,36 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         event.getPlayer().sendMessage(getMessage("night-no-sleep"));
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onNetherPortal(io.papermc.paper.event.entity.EntityPortalReadyEvent event) {
+        if (roundWorlds != null) roundWorlds.routeNether(event);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEndPortal(org.bukkit.event.entity.EntityPortalEnterEvent event) {
+        if (roundWorlds != null) roundWorlds.routeEnd(event);
+    }
+
     @EventHandler
     public void onPlayerRespawn(PlayerRespawnEvent event) {
-        if (!gameActive) {
-            return;
-        }
-
         Player player = event.getPlayer();
-        Bukkit.getScheduler().runTask(this, () -> {
-            if (!gameActive) {
-                return;
-            }
-
-            if (activeModifiers.contains(GameModifier.HOTBAR_ONLY)) {
-                enforceHotbarOnly(player);
-            }
-            if (activeModifiers.contains(GameModifier.LUNAR_GRAVITY)) {
-                enforceLunarGravity(player);
-            }
-            if (gameStarted && activeModifiers.contains(GameModifier.ELYTRA_MODE)) {
-                enforceElytraMode(player);
-            }
-        });
+        if (hasBackup(player) && !isRoundPlayer(player)) {
+            Bukkit.getScheduler().runTask(this, () -> restorePlayer(player));
+        }
     }
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        Bukkit.getScheduler().runTask(this, () -> {
-            if (gameActive) {
-                // Add player to active players if game has started
-                if (gameStarted) {
-                    activePlayers.add(player.getUniqueId());
-                    player.sendMessage(getMessage("game-target", "item", formatItemName(targetItem)));
-                } else {
-                    return;
-                }
-
-                if (activeModifiers.contains(GameModifier.HOTBAR_ONLY)) {
-                    enforceHotbarOnly(player);
-                }
-                if (activeModifiers.contains(GameModifier.LUNAR_GRAVITY)) {
-                    enforceLunarGravity(player);
-                }
-                if (gameStarted && activeModifiers.contains(GameModifier.ELYTRA_MODE)) {
-                    enforceElytraMode(player);
-                }
-                return;
-            }
-
-            // Clean up leftovers (in case player disconnected during a game)
-            removeHotbarOnlyLock(player);
-            player.removePotionEffect(PotionEffectType.JUMP_BOOST);
-            player.removePotionEffect(PotionEffectType.SLOW_FALLING);
-        });
+        if (hasBackup(player) && !isRoundPlayer(player)) {
+            Bukkit.getScheduler().runTask(this, () -> restorePlayer(player));
+        }
     }
 
     @EventHandler
     public void onPlayerInteractEntity(PlayerInteractEntityEvent event) {
+        if (!(isRoundPlayer(event.getPlayer()))) return;
+        if (gamePaused) { event.setCancelled(true); return; }
         if (!gameActive || !activeModifiers.contains(GameModifier.NO_VILLAGER_TRADING)) {
             return;
         }
@@ -2273,6 +2309,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onInventoryOpen(InventoryOpenEvent event) {
+        if (!(event.getPlayer() instanceof Player runner && isRoundPlayer(runner))) return;
+        if (gamePaused) { event.setCancelled(true); return; }
         if (!gameActive || !activeModifiers.contains(GameModifier.NO_VILLAGER_TRADING)) {
             return;
         }
@@ -2287,9 +2325,14 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         }
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGHEST)
     public void onBlockBreak(BlockBreakEvent event) {
-        if (!gameActive || !gameStarted || !activeModifiers.contains(GameModifier.RANDOM_BLOCK_DROPS)) {
+        if (!isRoundPlayer(event.getPlayer())) return;
+        if (gamePaused) {
+            event.setCancelled(true);
+            return;
+        }
+        if (!gameStarted || !activeModifiers.contains(GameModifier.RANDOM_BLOCK_DROPS)) {
             return;
         }
 
@@ -2310,10 +2353,11 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     // Event handler for fall damage protection
     @EventHandler
     public void onEntityDamage(EntityDamageEvent event) {
-        if (!(event.getEntity() instanceof Player))
+        if (!(event.getEntity() instanceof Player player) || !isRoundPlayer(player)) return;
+        if (gamePaused) {
+            event.setCancelled(true);
             return;
-
-        Player player = (Player) event.getEntity();
+        }
 
         // Cancel fall damage for protected players
         if (event.getCause() == EntityDamageEvent.DamageCause.FALL &&
@@ -2327,6 +2371,18 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     public void onPlayerMove(PlayerMoveEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
+        if (!isRoundPlayer(player)) return;
+        if (gamePaused && !(event instanceof org.bukkit.event.player.PlayerTeleportEvent)) {
+            Location fixed = prePauseLocations.get(uuid);
+            if (fixed != null && event.getTo() != null
+                    && (fixed.getWorld() != event.getTo().getWorld() || fixed.distanceSquared(event.getTo()) > 0.0001)) {
+                Location to = fixed.clone();
+                to.setYaw(event.getTo().getYaw());
+                to.setPitch(event.getTo().getPitch());
+                event.setTo(to);
+            }
+            return;
+        }
 
         // Check if player was falling and has now landed
         if (fallingPlayers.contains(uuid)) {
@@ -2349,9 +2405,10 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 // Keep protection for configured seconds after landing
                 player.sendMessage(getMessage("landed-message", "seconds", fallProtectionDuration));
 
-                new BukkitRunnable() {
+                protectionTasks.put(uuid, new BukkitRunnable() {
                     @Override
                     public void run() {
+                        protectionTasks.remove(uuid);
                         if (protectedPlayers.contains(uuid)) {
                             protectedPlayers.remove(uuid);
                             Player p = Bukkit.getPlayer(uuid);
@@ -2363,184 +2420,76 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                             }
                         }
                     }
-                }.runTaskLater(SpeedrunPlugin.this, (long) fallProtectionDuration * 20L);
+                }.runTaskLater(SpeedrunPlugin.this, (long) fallProtectionDuration * 20L));
             }
         }
     }
 
-    // Event handler for player death - remove from active players
     @EventHandler
     public void onPlayerDeath(PlayerDeathEvent event) {
-        if (!gameActive || !gameStarted)
-            return;
-
         Player player = event.getEntity();
-        activePlayers.remove(player.getUniqueId());
-
+        if (!gameActive || !activePlayers.remove(player.getUniqueId())) return;
+        event.setKeepInventory(true);
+        event.getDrops().clear();
+        event.setKeepLevel(true);
+        event.setDroppedExp(0);
+        releasePlayer(player, false);
         broadcastMessage(getMessage("player-died", "player", player.getName(), "count", activePlayers.size()));
-
-        checkLastManStanding();
+        afterPlayerLeaves();
     }
 
-    // Event handler for player quit - remove from active players
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
-
-        // Clean up pause data if player quits during pause
-        if (gamePaused) {
-            prePauseLocations.remove(uuid);
-            prePauseGameModes.remove(uuid);
-        }
-
-        if (!gameActive || !gameStarted)
-            return;
-
-        if (activePlayers.contains(uuid)) {
-            activePlayers.remove(uuid);
-
-            broadcastMessage(getMessage("player-left", "player", player.getName(), "count", activePlayers.size()));
-
-            checkLastManStanding();
-        }
+        lobby.remove(uuid);
+        if (!activePlayers.remove(uuid)) return;
+        releasePlayer(player);
+        broadcastMessage(getMessage("player-left", "player", player.getName(), "count", activePlayers.size()));
+        afterPlayerLeaves();
     }
 
-    // Check if only one player remains and declare them winner
-    private void checkLastManStanding() {
-        if (!gameActive || !gameStarted)
-            return;
-
-        // Easy mode - don't give victory to last survivor
-        if (easyMode)
-            return;
-
-        // Only trigger last-man-standing if game started with more than 1 player
-        if (initialPlayerCount <= 1)
-            return;
-
-        // Take a snapshot to avoid race conditions
-        Set<UUID> activeSnapshot = new HashSet<>(activePlayers);
-
-        if (activeSnapshot.size() == 1) {
-            UUID winnerUUID = activeSnapshot.iterator().next();
-            Player winner = Bukkit.getPlayer(winnerUUID);
-
-            if (winner != null && winner.isOnline()) {
-                broadcastMessage(getMessage("last-survivor", "player", winner.getName()));
-                playerWinsTechnical(winner);
-            }
-        } else if (activeSnapshot.isEmpty()) {
-            // Everyone died/left
+    private void afterPlayerLeaves() {
+        if (!gameActive || winnerClaimed) return;
+        if (activePlayers.isEmpty()) {
             stopGame();
             broadcastMessage(getMessage("all-died"));
+            return;
+        }
+        if (!gameStarted || easyMode || initialPlayerCount <= 1 || activePlayers.size() != 1) return;
+        Player winner = Bukkit.getPlayer(activePlayers.iterator().next());
+        if (winner != null && winner.isOnline()) {
+            long elapsed = gamePaused ? pauseElapsedTime : System.currentTimeMillis() - startTime;
+            finishWinner(winner, true, elapsed, winner.getLocation());
         }
     }
 
-    private void playerWins(Player winner) {
-        long endTime = System.currentTimeMillis();
-        String finalTime = formatTime(endTime - startTime);
-
-        // Stop tasks immediately to prevent race conditions
-        if (inventoryCheckTask != null)
-            inventoryCheckTask.cancel();
-        if (timerDisplayTask != null)
-            timerDisplayTask.cancel();
-        if (tabUpdateTask != null)
-            tabUpdateTask.cancel();
-
-        gameActive = false;
-        gameStarted = false;
-
-        cleanupModifiers();
-
-        // Clear protection sets
-        fallingPlayers.clear();
-        protectedPlayers.clear();
-
-        // Spawn fireworks at winner's location
-        if (fireworksEnabled) {
-            spawnFireworks(winner.getLocation(), fireworksCount);
-        }
-
-        // Play victory sound
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (soundsEnabled) {
+    private void finishWinner(Player winner, boolean technical, long elapsed, Location finish) {
+        String item = formatItemName(targetItem);
+        String time = formatTime(elapsed);
+        List<Player> audience = roundPlayers();
+        stopGame();
+        if (fireworksEnabled) spawnFireworks(finish, fireworksCount);
+        for (Player player : audience) {
+            if (soundsEnabled && player.isOnline()) {
                 player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
             }
-
-            // Update tab with final time
-            String header = getMessage("tab-victory-header");
-            String footer = getMessage("tab-victory-footer", "player", winner.getName(), "time", finalTime);
-            player.setPlayerListHeaderFooter(header, footer);
         }
-
-        // Announce winner
-        broadcastMessage("");
-        broadcastMessage(getMessage("victory-header"));
-        broadcastMessage(getMessage("victory-title"));
-        broadcastMessage(getMessage("victory-separator"));
-        broadcastMessage(getMessage("victory-player", "player", winner.getName()));
-        broadcastMessage(getMessage("victory-item", "item", formatItemName(targetItem)));
-        broadcastMessage(getMessage("victory-time", "time", finalTime));
-        broadcastMessage(getMessage("victory-footer"));
-        broadcastMessage("");
-
-        broadcastTitle(getMessage("victory-broadcast-title", "player", winner.getName()),
-                getMessage("victory-broadcast-subtitle", "time", finalTime), 10, 100, 20);
-    }
-
-    private void playerWinsTechnical(Player winner) {
-        long endTime = System.currentTimeMillis();
-        String finalTime = formatTime(endTime - startTime);
-
-        // Stop tasks immediately to prevent race conditions
-        if (inventoryCheckTask != null)
-            inventoryCheckTask.cancel();
-        if (timerDisplayTask != null)
-            timerDisplayTask.cancel();
-        if (tabUpdateTask != null)
-            tabUpdateTask.cancel();
-
-        gameActive = false;
-        gameStarted = false;
-
-        cleanupModifiers();
-
-        // Clear protection sets
-        fallingPlayers.clear();
-        protectedPlayers.clear();
-
-        // Spawn fireworks at winner's location
-        if (fireworksEnabled) {
-            spawnFireworks(winner.getLocation(), fireworksCount);
+        if (technical) {
+            broadcastMessage(getMessage("last-survivor", "player", winner.getName()));
+        } else {
+            broadcastMessage(getMessage("victory-player", "player", winner.getName()));
+            broadcastMessage(getMessage("victory-item", "item", item));
         }
-
-        // Play victory sound
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (soundsEnabled) {
-                player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+        broadcastMessage(getMessage("victory-time", "time", time));
+        for (Player player : audience) {
+            if (player.isOnline()) {
+                player.sendTitle(getMessage(technical ? "technical-victory-broadcast-title" : "victory-broadcast-title",
+                        "player", winner.getName()),
+                        getMessage(technical ? "technical-victory-broadcast-subtitle" : "victory-broadcast-subtitle",
+                                "time", time), 10, 100, 20);
             }
-
-            // Update tab with final time
-            String header = getMessage("tab-victory-header");
-            String footer = getMessage("tab-technical-victory-footer", "player", winner.getName(), "time", finalTime);
-            player.setPlayerListHeaderFooter(header, footer);
         }
-
-        // Announce technical winner
-        broadcastMessage("");
-        broadcastMessage(getMessage("technical-victory-header"));
-        broadcastMessage(getMessage("technical-victory-title"));
-        broadcastMessage(getMessage("technical-victory-separator"));
-        broadcastMessage(getMessage("technical-victory-player", "player", winner.getName()));
-        broadcastMessage(getMessage("technical-victory-reason"));
-        broadcastMessage(getMessage("victory-time", "time", finalTime));
-        broadcastMessage(getMessage("technical-victory-footer"));
-        broadcastMessage("");
-
-        broadcastTitle(getMessage("technical-victory-broadcast-title", "player", winner.getName()),
-                getMessage("technical-victory-broadcast-subtitle", "time", finalTime), 10, 100, 20);
     }
 
     private void spawnFireworks(Location location, int count) {
@@ -2580,115 +2529,100 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     private void pauseGame() {
         gamePaused = true;
-        pauseElapsedTime = System.currentTimeMillis() - startTime;
-
-        // Find a safe location for the box (high up)
-        World world = Bukkit.getWorlds().get(0);
-        // Use a fixed location far away
-        int x = 10000;
-        int z = 10000;
-        pauseBoxLocation = new Location(world, x, 200, z);
-
-        createPauseBox(pauseBoxLocation);
-
-        prePauseLocations.clear();
-        prePauseGameModes.clear();
-
-        // Prepare clickable message using BungeeCord API
+        pauseElapsedTime = gameStarted ? System.currentTimeMillis() - startTime : 0;
         TextComponent message = new TextComponent(getMessage("game-paused"));
         TextComponent button = new TextComponent(getMessage("game-paused-click"));
-        button.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/speedrunresume"));
-
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            prePauseLocations.put(player.getUniqueId(), player.getLocation());
-            prePauseGameModes.put(player.getUniqueId(), player.getGameMode());
-
-            // Teleport to box center
-            Location tpLoc = pauseBoxLocation.clone().add(0.5, 1, 0.5);
-            tpLoc.setYaw(0);
-            tpLoc.setPitch(0);
-
-            player.teleport(tpLoc);
+        button.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/speedrun resume"));
+        for (Player player : roundPlayers()) {
+            UUID id = player.getUniqueId();
+            prePauseLocations.put(id, player.getLocation());
+            prePauseGameModes.put(id, player.getGameMode());
+            player.closeInventory();
+            player.setVelocity(new Vector(0, 0, 0));
             player.setGameMode(GameMode.ADVENTURE);
-
             player.spigot().sendMessage(message);
-            player.spigot().sendMessage(button);
+            if (player.hasPermission("speedrun.use")) player.spigot().sendMessage(button);
         }
-
-        broadcastMessage(getMessage("game-paused"));
     }
 
     private void resumeGame() {
         gamePaused = false;
-        startTime = System.currentTimeMillis() - pauseElapsedTime;
-
-        removePauseBox();
-
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (prePauseLocations.containsKey(player.getUniqueId())) {
-                player.teleport(prePauseLocations.get(player.getUniqueId()));
-            }
-            if (prePauseGameModes.containsKey(player.getUniqueId())) {
-                player.setGameMode(prePauseGameModes.get(player.getUniqueId()));
-            }
+        if (gameStarted) startTime = System.currentTimeMillis() - pauseElapsedTime;
+        for (Player player : roundPlayers()) {
+            GameMode mode = prePauseGameModes.get(player.getUniqueId());
+            if (mode != null) player.setGameMode(mode);
             player.sendMessage(getMessage("game-resumed"));
         }
-
         prePauseLocations.clear();
         prePauseGameModes.clear();
-
-        broadcastMessage(getMessage("game-resumed"));
     }
 
-    private void createPauseBox(Location center) {
-        int r = 2; // radius 2 -> 5x5
-        for (int x = -r; x <= r; x++) {
-            for (int y = 0; y <= 4; y++) {
-                for (int z = -r; z <= r; z++) {
-                    Location loc = center.clone().add(x, y, z);
-                    Block block = loc.getBlock();
+    private List<Player> roundPlayers() {
+        return activePlayers.stream().map(Bukkit::getPlayer).filter(Objects::nonNull).toList();
+    }
 
-                    if (y == 0 || y == 4 || x == -r || x == r || z == -r || z == r) {
-                        block.setType(Material.GLASS);
-                    } else {
-                        block.setType(Material.AIR);
-                    }
-                }
+    private Set<World> roundWorlds() {
+        Set<World> worlds = new HashSet<>();
+        for (Player player : roundPlayers()) worlds.add(player.getWorld());
+        return worlds;
+    }
+
+    private boolean isRoundPlayer(Player player) {
+        return gameActive && activePlayers.contains(player.getUniqueId());
+    }
+
+    private boolean hasBackup(Player player) {
+        UUID id = player.getUniqueId();
+        return snapshots.containsKey(id) || PlayerSnapshot.file(getDataFolder(), id).isFile();
+    }
+
+    private void restorePlayer(Player player) {
+        UUID id = player.getUniqueId();
+        if (player.isDead() || isRoundPlayer(player)) return;
+        try {
+            PlayerSnapshot saved = snapshots.get(id);
+            if (saved == null) {
+                if (!PlayerSnapshot.file(getDataFolder(), id).isFile()) return;
+                saved = PlayerSnapshot.load(getDataFolder(), id);
             }
+            saved.restore(player);
+            player.saveData();
+            java.nio.file.Files.deleteIfExists(PlayerSnapshot.file(getDataFolder(), id).toPath());
+            snapshots.remove(id);
+        } catch (RuntimeException | java.io.IOException e) {
+            getLogger().log(java.util.logging.Level.SEVERE, "Could not restore saved round state for " + id, e);
+            player.sendMessage(getMessage("restore-failed"));
         }
     }
 
-    private void removePauseBox() {
-        if (pauseBoxLocation == null)
-            return;
+    private void releasePlayer(Player player) {
+        releasePlayer(player, true);
+    }
 
-        int r = 2;
-        for (int x = -r; x <= r; x++) {
-            for (int y = 0; y <= 4; y++) {
-                for (int z = -r; z <= r; z++) {
-                    Location loc = pauseBoxLocation.clone().add(x, y, z);
-                    loc.getBlock().setType(Material.AIR);
-                }
-            }
-        }
+    private void releasePlayer(Player player, boolean restoreNow) {
+        UUID id = player.getUniqueId();
+        BukkitTask task = protectionTasks.remove(id);
+        if (task != null) task.cancel();
+        fallingPlayers.remove(id);
+        protectedPlayers.remove(id);
+        landedFromCapsule.remove(id);
+        elytraFireworkLastRefill.remove(id);
+        prePauseLocations.remove(id);
+        prePauseGameModes.remove(id);
+        removePlatform(id);
+        if (restoreNow) restorePlayer(player);
     }
 
     private void stopGame() {
-        if (gamePaused) {
-            removePauseBox();
-            gamePaused = false;
-        }
-        prePauseLocations.clear();
-        prePauseGameModes.clear();
-        pauseBoxLocation = null;
-
+        List<Player> players = roundPlayers();
         gameActive = false;
         gameStarted = false;
+        gamePaused = false;
+        winnerClaimed = false;
         targetItem = null;
         startTime = 0;
         initialPlayerCount = 0;
-
-        // Cancel tasks
+        activePlayers.clear();
         if (countdownTask != null) {
             countdownTask.cancel();
             countdownTask = null;
@@ -2697,35 +2631,29 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             fireworksTask.cancel();
             fireworksTask = null;
         }
-
-        // Clear all tracking
-        playerPlatforms.clear();
-        fallingPlayers.clear();
-        protectedPlayers.clear();
-        activePlayers.clear();
-
-        if (inventoryCheckTask != null) {
-            inventoryCheckTask.cancel();
-            inventoryCheckTask = null;
-        }
-        if (timerDisplayTask != null) {
-            timerDisplayTask.cancel();
-            timerDisplayTask = null;
-        }
         if (tabUpdateTask != null) {
             tabUpdateTask.cancel();
             tabUpdateTask = null;
         }
 
+        for (UUID id : List.copyOf(capsuleBlocks.keySet())) removePlatform(id);
+        for (Player player : players) releasePlayer(player);
+        protectionTasks.values().forEach(BukkitTask::cancel);
+        protectionTasks.clear();
+        fallingPlayers.clear();
+        protectedPlayers.clear();
+        prePauseLocations.clear();
+        prePauseGameModes.clear();
         cleanupModifiers();
-
-        // Clear tab for all players
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            player.setPlayerListHeaderFooter("", "");
+        gameWorld = null;
+        RoundWorlds retired = roundWorlds;
+        roundWorlds = null;
+        if (retired != null) {
+            if (isEnabled()) Bukkit.getScheduler().runTask(this, retired::close);
+            else retired.close();
         }
     }
 
-    // Format time (minutes and seconds only)
     private String formatTime(long millis) {
         long seconds = millis / 1000;
         long minutes = seconds / 60;
@@ -2745,19 +2673,20 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     }
 
     private void broadcastTitle(String title, String subtitle, int fadeIn, int stay, int fadeOut) {
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        for (Player player : roundPlayers()) {
             player.sendTitle(title, subtitle, fadeIn, stay, fadeOut);
         }
     }
 
     private void playCountdownSound() {
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        for (Player player : roundPlayers()) {
             player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1.0f, 1.0f);
         }
     }
 
     @EventHandler
     public void onPlayerItemDamage(PlayerItemDamageEvent event) {
+        if (!(isRoundPlayer(event.getPlayer()))) return;
         if (!gameActive || !gameStarted || !activeModifiers.contains(GameModifier.ELYTRA_MODE)) {
             return;
         }
@@ -2771,6 +2700,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onPlayerDropItem(PlayerDropItemEvent event) {
+        if (!(isRoundPlayer(event.getPlayer()))) return;
+        if (gamePaused) { event.setCancelled(true); return; }
         if (!gameActive || !gameStarted || !activeModifiers.contains(GameModifier.ELYTRA_MODE)) {
             return;
         }
