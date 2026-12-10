@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.speedrun</groupId>
     <artifactId>SpeedrunPlugin</artifactId>
-    <version>1.9.0</version>
+    <version>1.9.1</version>
     <packaging>jar</packaging>
     <name>SpeedrunPlugin</name>
     <description>Item Speedrun Competition Plugin</description>

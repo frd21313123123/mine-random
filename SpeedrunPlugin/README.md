@@ -11,7 +11,7 @@
 ## Сборка и установка
 
 Локально: `mvn -f SpeedrunPlugin/pom.xml clean verify`. Файл появится в
-`SpeedrunPlugin/target/SpeedrunPlugin-1.9.0.jar`.
+`SpeedrunPlugin/target/SpeedrunPlugin-1.9.1.jar`.
 
 GitHub: в **Actions → Build SpeedrunPlugin** открой успешный запуск и скачай
 `SpeedrunPlugin-<номер запуска>` в **Artifacts**. Распакуй архив, положи сам

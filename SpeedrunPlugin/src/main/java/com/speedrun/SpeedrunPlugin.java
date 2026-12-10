@@ -58,6 +58,8 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.md_5.bungee.api.chat.ClickEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.md_5.bungee.api.ChatMessageType;
@@ -1988,14 +1990,14 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     return;
 
                 String time = startTime > 0 ? formatTime(System.currentTimeMillis() - startTime) : "00:00";
-                String header = getMessage("tab-header", "item", formatItemName(targetItem), "modifier",
-                        getModifierDisplayName());
+                Component header = renderTabHeader(targetItem, getModifierDisplayName());
                 int activeCount = activePlayers.size();
                 int totalCount = initialPlayerCount > 0 ? initialPlayerCount : activeCount;
                 String footer = getMessage("tab-footer", "time", time, "active", activeCount, "total", totalCount);
 
+                Component footerText = LegacyComponentSerializer.legacySection().deserialize(footer);
                 for (Player player : roundPlayers()) {
-                    player.setPlayerListHeaderFooter(header, footer);
+                    player.sendPlayerListHeaderAndFooter(header, footerText);
                 }
             }
         }.runTaskTimer(this, 0L, 10L); // Update every 0.5 seconds
@@ -2659,6 +2661,14 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         long minutes = seconds / 60;
         seconds = seconds % 60;
         return String.format("%02d:%02d", minutes, seconds);
+    }
+
+    private Component renderTabHeader(Material material, String modifier) {
+        Component template = LegacyComponentSerializer.legacySection()
+                .deserialize(getMessage("tab-header", "modifier", modifier));
+        String key = new ItemStack(material).translationKey();
+        Component item = Component.translatable(key, formatItemName(material));
+        return template.replaceText(builder -> builder.matchLiteral("%item%").replacement(item));
     }
 
     private String formatItemName(Material material) {
