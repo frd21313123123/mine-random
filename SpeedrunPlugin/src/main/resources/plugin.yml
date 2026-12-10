@@ -1,5 +1,5 @@
 name: SpeedrunPlugin
-version: 1.10.0
+version: 1.11.0
 main: com.speedrun.SpeedrunPlugin
 api-version: '26.4'
 description: Item Speedrun Competition Plugin

@@ -1,6 +1,9 @@
 
 package com.speedrun;
 
+import com.speedrun.shared.HudProtocol;
+import com.speedrun.shared.Roulette;
+
 import org.bukkit.*;
 import org.bukkit.GameMode;
 
@@ -86,6 +89,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     private boolean gameActive = false;
     private boolean gameStarted = false; // True after countdown, false during countdown
     private Material targetItem = null;
+    private Roulette<Material> roulette;
+    private int countdownSeconds;
     private long startTime = 0;
     private BukkitTask tabUpdateTask = null;
     private BukkitTask modifierEnforcementTask = null;
@@ -217,7 +222,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
         // Load settings from config
         String language = config.getString("language", "ru");
-        countdownTime = config.getInt("game.countdown", 20);
+        countdownTime = Math.clamp(config.getInt("game.countdown", HudProtocol.DEFAULT_COUNTDOWN_SECONDS), 0, 3600);
         platformHeight = config.getInt("game.platform-height", 200);
         fallProtectionDuration = config.getInt("game.fall-protection-duration", 20);
         spawnRange = config.getInt("game.spawn-range", 5000);
@@ -297,11 +302,11 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        stopGame();
         if (hud != null) {
             hud.close();
             hud = null;
         }
-        stopGame();
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (hasBackup(player)) restorePlayer(player);
         }
@@ -1633,12 +1638,16 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 }
 
                 String itemArg = args[1].toLowerCase(Locale.ROOT);
+                List<Material> rollPool = List.of();
+                Player host = (Player) sender;
 
-                // Check for random mode
                 if (itemArg.equals("random") || itemArg.equals("случайный")) {
-                    List<Material> obtainable = getAllObtainableItems();
-                    targetItem = obtainable.get(random.nextInt(obtainable.size()));
-                    sender.sendMessage(getMessage("random-item-selected", "item", formatItemName(targetItem)));
+                    rollPool = randomGoals(host.getWorld());
+                    if (rollPool.isEmpty()) {
+                        sender.sendMessage(getMessage("start-failed"));
+                        return true;
+                    }
+                    targetItem = rollPool.get(random.nextInt(rollPool.size()));
                 } else {
                     String itemId = itemArg.replace("minecraft:", "").toUpperCase(Locale.ROOT);
                     try {
@@ -1654,12 +1663,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                 }
 
                 String modifierArg = args.length >= 3 ? args[2] : null;
-                if (!selectGameModifier(modifierArg, sender)) {
-                    return true;
-                }
-
-                Player host = (Player) sender;
-                queueStart(host);
+                if (!selectGameModifier(modifierArg, sender)) return true;
+                queueStart(host, rollPool);
                 return true;
 
             default:
@@ -1705,16 +1710,25 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         return completions;
     }
 
-    private void queueStart(Player host) {
+    private List<Material> randomGoals(World world) {
+        return HudProtocol.RANDOM_GOAL_IDS.stream()
+                .map(Material::matchMaterial)
+                .filter(Objects::nonNull)
+                .filter(Material::isItem)
+                .filter(material -> world.isEnabled(material.asItemType()))
+                .toList();
+    }
+
+    private void queueStart(Player host, List<Material> rollPool) {
         startQueued = true;
         Bukkit.getScheduler().runTask(this, () -> {
             startQueued = false;
             host.closeInventory();
-            startPreGame(host);
+            startPreGame(host, rollPool);
         });
     }
 
-    private void startPreGame(Player host) {
+    private void startPreGame(Player host, List<Material> rollPool) {
         if (gameActive || !host.isOnline() || host.isDead() || hasBackup(host)) {
             return;
         }
@@ -1791,26 +1805,16 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        broadcastTitle(getMessage("game-title"), getMessage("game-subtitle", "item", formatItemName(targetItem)), 10,
-                40,
-                10);
-        broadcastMessage(getMessage("game-start-message"));
-        broadcastMessage(getMessage("game-announcement"));
-        broadcastMessage(getMessage("game-target", "item", formatItemName(targetItem)));
+        countdownSeconds = countdownTime;
+        roulette = rollPool.isEmpty() ? null : new Roulette<>(rollPool, targetItem, random);
+        if (roulette == null) announceGoal();
 
-        if (!activeModifiers.isEmpty()) {
-            broadcastMessage(getMessage("modifier-selected", "modifier", getModifierDisplayName()));
-        }
-
-        // Start tab update
         startTabUpdate();
-
-        // Start enforcement tasks for hotbar lock + selected modifier
         startModifierEnforcement();
+        if (hud != null) hud.push();
 
-        // Countdown
         countdownTask = new BukkitRunnable() {
-            int countdown = countdownTime;
+            int remainingTicks = countdownTime * 20;
 
             @Override
             public void run() {
@@ -1818,25 +1822,52 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     cancel();
                     return;
                 }
-
                 if (gamePaused) return;
 
-                if (countdown <= 0) {
-                    cancel();
-                    removePlatformsAndStart();
+                if (roulette != null) {
+                    Material oldCenter = roulette.center();
+                    int oldDelay = roulette.frameMillis();
+                    if (roulette.tick()) {
+                        roulette = null;
+                        announceGoal();
+                        if (hud != null) hud.push();
+                    } else if (hud != null && (oldCenter != roulette.center() || oldDelay != roulette.frameMillis())) {
+                        hud.push();
+                    }
                     return;
                 }
 
-                if (countdown <= 5) {
-                    broadcastTitle(ChatColor.RED + String.valueOf(countdown), "", 0, 25, 0);
-                    playCountdownSound();
-                } else if (countdown % 5 == 0) {
-                    broadcastMessage(getMessage("countdown-message", "seconds", countdown));
+                if (remainingTicks == 0) {
+                    cancel();
+                    countdownTask = null;
+                    removePlatformsAndStart();
+                    if (hud != null) hud.push();
+                    return;
                 }
 
-                countdown--;
+                if (remainingTicks % 20 == 0) {
+                    countdownSeconds = remainingTicks / 20;
+                    if (countdownSeconds <= 5) {
+                        broadcastTitle(ChatColor.RED + String.valueOf(countdownSeconds), "", 0, 25, 0);
+                        playCountdownSound();
+                    } else if (countdownSeconds % 5 == 0) {
+                        broadcastMessage(getMessage("countdown-message", "seconds", countdownSeconds));
+                    }
+                    if (hud != null) hud.push();
+                }
+                remainingTicks--;
             }
-        }.runTaskTimer(this, 0L, 20L);
+        }.runTaskTimer(this, 1L, 1L);
+    }
+
+    private void announceGoal() {
+        broadcastTitle(getMessage("game-title"), getMessage("game-subtitle", "item", formatItemName(targetItem)), 10, 40, 10);
+        broadcastMessage(getMessage("game-start-message"));
+        broadcastMessage(getMessage("game-announcement"));
+        broadcastMessage(getMessage("game-target", "item", formatItemName(targetItem)));
+        if (!activeModifiers.isEmpty()) {
+            broadcastMessage(getMessage("modifier-selected", "modifier", getModifierDisplayName()));
+        }
     }
 
     private Location findSafeLocation(World world) {
@@ -1999,7 +2030,8 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     return;
 
                 String time = startTime > 0 ? formatTime(System.currentTimeMillis() - startTime) : "00:00";
-                Component header = renderTabHeader(targetItem, getModifierDisplayName());
+                Component header = roulette == null ? renderTabHeader(targetItem, getModifierDisplayName())
+                        : Component.translatable(new ItemStack(roulette.center()).translationKey());
                 int activeCount = activePlayers.size();
                 int totalCount = initialPlayerCount > 0 ? initialPlayerCount : activeCount;
                 String footer = getMessage("tab-footer", "time", time, "active", activeCount, "total", totalCount);
@@ -2084,17 +2116,14 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     return;
                 }
 
-                // Configure game based on pending settings
-                if (pendingRandomItem) {
-                    List<Material> obtainable = getAllObtainableItems();
-                    targetItem = obtainable.get(random.nextInt(obtainable.size()));
-                    broadcastMessage(getMessage("random-item-selected", "item", formatItemName(targetItem)));
-                } else {
-                    if (targetItem == null) {
-                        List<Material> obtainable = getAllObtainableItems();
-                        targetItem = obtainable.get(random.nextInt(obtainable.size()));
-                        broadcastMessage(getMessage("random-item-selected", "item", formatItemName(targetItem)));
+                List<Material> rollPool = List.of();
+                if (pendingRandomItem || targetItem == null) {
+                    rollPool = randomGoals(player.getWorld());
+                    if (rollPool.isEmpty()) {
+                        player.sendMessage(getMessage("start-failed"));
+                        return;
                     }
+                    targetItem = rollPool.get(random.nextInt(rollPool.size()));
                 }
 
                 activeModifiers.clear();
@@ -2106,7 +2135,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
                     activeModifiers.add(pendingSpecificModifier);
                 }
 
-                queueStart(player);
+                queueStart(player, rollPool);
                 return;
             }
 
@@ -2555,6 +2584,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
             player.spigot().sendMessage(message);
             if (player.hasPermission("speedrun.use")) player.spigot().sendMessage(button);
         }
+        if (hud != null) hud.push();
     }
 
     private void resumeGame() {
@@ -2567,6 +2597,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         }
         prePauseLocations.clear();
         prePauseGameModes.clear();
+        if (hud != null) hud.push();
     }
 
     private List<Player> roundPlayers() {
@@ -2622,6 +2653,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         prePauseLocations.remove(id);
         prePauseGameModes.remove(id);
         removePlatform(id);
+        if (player.isOnline()) player.sendPlayerListHeaderAndFooter(Component.empty(), Component.empty());
         if (restoreNow) restorePlayer(player);
     }
 
@@ -2632,6 +2664,9 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         gamePaused = false;
         winnerClaimed = false;
         targetItem = null;
+        roulette = null;
+        countdownSeconds = 0;
+        if (hud != null) hud.push();
         startTime = 0;
         initialPlayerCount = 0;
         activePlayers.clear();
@@ -2673,10 +2708,16 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         return String.format("%02d:%02d", minutes, seconds);
     }
 
-    private HudPacket hudStatus(Player player) {
-        if (!isRoundPlayer(player) || targetItem == null) return HudPacket.INACTIVE;
+    private HudPacket hudStatus() {
+        // Listeners are opt-in. Nonparticipants can watch the roll and HUD without affecting the round.
+        if (!gameActive || targetItem == null) return HudPacket.INACTIVE;
+        if (roulette != null) {
+            var frame = HudProtocol.reel(roulette, gamePaused,
+                    material -> material.getKey().toString(), material -> new ItemStack(material).translationKey());
+            return HudPacket.reel(frame);
+        }
         int phase = gamePaused ? HudPacket.PAUSED : gameStarted ? HudPacket.RUNNING : HudPacket.COUNTDOWN;
-        long elapsed = !gameStarted ? 0
+        long elapsed = !gameStarted ? (gamePaused ? 0 : countdownSeconds * 1000L)
                 : gamePaused ? pauseElapsedTime : Math.max(0, System.currentTimeMillis() - startTime);
         return new HudPacket(phase, elapsed, new ItemStack(targetItem).translationKey(),
                 ChatColor.stripColor(getModifierDisplayName()));

@@ -1,11 +1,15 @@
 package com.speedrun;
 
+import com.speedrun.shared.HudProtocol;
+import com.speedrun.shared.Roulette;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -38,6 +42,29 @@ final class HudPacketTest {
             assertEquals(0L, in.readLong());
             assertEquals("item.minecraft.diamond", readString(in));
             assertEquals("", readString(in));
+            assertEquals(0, in.available());
+        }
+    }
+
+    @Test
+    void paperUsesSharedReelWirePhasesAndDoesNotAdvanceTheRollForAnObserver() throws Exception {
+        String winner = "minecraft:diamond";
+        var roll = new Roulette<>(List.of(winner, "minecraft:paper", "minecraft:bow"), winner, new Random(2));
+        String startingCenter = roll.center();
+        var paused = HudProtocol.reel(roll, true, item -> item, item -> "item.minecraft." + item.substring(10));
+        assertEquals(6, paused.phase());
+        assertEquals(startingCenter, roll.center());
+        for (int i = 0; i < 79; i++) assertFalse(roll.tick());
+        assertTrue(roll.revealed());
+        var reveal = HudProtocol.reel(roll, false, item -> item, item -> "item.minecraft." + item.substring(10));
+        try (var in = new DataInputStream(new ByteArrayInputStream(HudPacket.reel(reveal).encode()))) {
+            assertEquals(1, in.readUnsignedByte());
+            assertEquals(5, in.readUnsignedByte());
+            assertEquals(0, in.readLong());
+            assertEquals("item.minecraft.diamond", readString(in));
+            String[] cards = readString(in).split(",");
+            assertEquals(5, cards.length);
+            assertEquals(winner, cards[2]);
             assertEquals(0, in.available());
         }
     }

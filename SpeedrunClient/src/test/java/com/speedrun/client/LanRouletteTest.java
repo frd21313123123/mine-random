@@ -1,5 +1,7 @@
 package com.speedrun.client;
 
+import com.speedrun.shared.Roulette;
+
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -12,7 +14,7 @@ class LanRouletteTest {
     @Test
     void slowsToTheServerGoalThenHoldsIt() {
         var pool = List.of("paper", "diamond", "brick", "book");
-        var roll = new LanRoulette<>(pool, "diamond", new Random(7));
+        var roll = new Roulette<>(pool, "diamond", new Random(7));
         int ticksToReveal = 0;
         var durations = new ArrayList<Integer>();
         while (!roll.revealed() && ticksToReveal < 200) {
@@ -35,7 +37,7 @@ class LanRouletteTest {
     @Test
     void randomnessCannotChangeThePredeterminedWinner() {
         for (int seed = 0; seed < 100; seed++) {
-            var roll = new LanRoulette<>(List.of("paper", "diamond"), "diamond", new Random(seed));
+            var roll = new Roulette<>(List.of("paper", "diamond"), "diamond", new Random(seed));
             for (int tick = 0; tick < 150 && !roll.revealed(); tick++) roll.tick();
             assertTrue(roll.revealed());
             assertEquals("diamond", roll.center());

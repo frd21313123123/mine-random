@@ -1,4 +1,4 @@
-package com.speedrun.client;
+package com.speedrun.shared;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -6,7 +6,7 @@ import java.util.Objects;
 import java.util.random.RandomGenerator;
 
 /** The server chooses the winner once; the rest of the strip is presentation only. */
-final class LanRoulette<T> {
+public final class Roulette<T> {
     private static final int[] STEP_TICKS = {2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5, 6, 8, 10, 12};
     private static final int REVEAL_TICKS = 22;
     private static final int WIDTH = 5;
@@ -14,7 +14,7 @@ final class LanRoulette<T> {
     private int index;
     private int tickInFrame;
 
-    LanRoulette(List<T> pool, T winner, RandomGenerator random) {
+    public Roulette(List<T> pool, T winner, RandomGenerator random) {
         var entries = new ArrayList<T>();
         int winningIndex = STEP_TICKS.length + WIDTH / 2;
         for (int i = 0; i < STEP_TICKS.length + WIDTH; i++) {
@@ -32,13 +32,13 @@ final class LanRoulette<T> {
         strip = List.copyOf(entries);
     }
 
-    boolean revealed() { return index == STEP_TICKS.length; }
-    T center() { return strip.get(index + WIDTH / 2); }
-    List<T> cards() { return strip.subList(index, index + WIDTH); }
-    int frameMillis() { return revealed() ? 0 : STEP_TICKS[index] * 50; }
+    public boolean revealed() { return index == STEP_TICKS.length; }
+    public T center() { return strip.get(index + WIDTH / 2); }
+    public List<T> cards() { return strip.subList(index, index + WIDTH); }
+    public int frameMillis() { return revealed() ? 0 : STEP_TICKS[index] * 50; }
 
     /** Returns true only after the winning frame has been held on screen. */
-    boolean tick() {
+    public boolean tick() {
         int duration = revealed() ? REVEAL_TICKS : STEP_TICKS[index];
         if (++tickInFrame < duration) return false;
         if (revealed()) return true;

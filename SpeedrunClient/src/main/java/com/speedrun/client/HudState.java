@@ -1,5 +1,7 @@
 package com.speedrun.client;
 
+import com.speedrun.shared.HudProtocol;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.CharacterCodingException;
@@ -7,14 +9,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 
 record HudState(int phase, long elapsedMillis, String targetKey, String modifier) {
-    static final int VERSION = 1;
-    static final int INACTIVE = 0;
-    static final int COUNTDOWN = 1;
-    static final int RUNNING = 2;
-    static final int PAUSED = 3;
-    static final int ROLLING = 4;
-    static final int REVEALED = 5;
-    static final int ROULETTE_PAUSED = 6;
+    static final int VERSION = HudProtocol.VERSION;
+    static final int INACTIVE = HudProtocol.IDLE;
+    static final int COUNTDOWN = HudProtocol.COUNTDOWN;
+    static final int RUNNING = HudProtocol.RUNNING;
+    static final int PAUSED = HudProtocol.PAUSED;
+    static final int ROLLING = HudProtocol.ROLLING;
+    static final int REVEALED = HudProtocol.REVEALED;
+    static final int ROULETTE_PAUSED = HudProtocol.ROULETTE_PAUSED;
 
     boolean isRoulette() { return phase >= ROLLING && phase <= ROULETTE_PAUSED; }
     private static final int MAX_STRING_BYTES = 512;

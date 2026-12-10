@@ -7,7 +7,7 @@ language: ru
 # Game settings / Настройки игры
 game:
   # Countdown before game starts (seconds) / Отсчёт перед началом игры (секунды)
-  countdown: 20
+  countdown: 10
   
   # Easy mode - disable last-man-standing win condition / 
   # Лёгкий режим - отключить победу последнего выжившего

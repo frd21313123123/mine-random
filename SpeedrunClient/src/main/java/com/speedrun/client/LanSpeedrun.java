@@ -1,6 +1,8 @@
 package com.speedrun.client;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.speedrun.shared.HudProtocol;
+import com.speedrun.shared.Roulette;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
@@ -33,12 +35,10 @@ public final class LanSpeedrun implements ModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("speedrun-lan");
     // All values are read/written on the integrated server's game thread.
     private static final Map<MinecraftServer, Session> GAMES = new WeakHashMap<>();
-    private static List<Item> goals() { return List.of(Items.DIAMOND, Items.SHEARS, Items.COMPASS, Items.CLOCK,
-            Items.PUMPKIN_PIE, Items.CAKE, Items.SADDLE, Items.BOOK, Items.BRICK, Items.PAPER,
-            Items.BOWL, Items.FLOWER_POT, Items.ANVIL, Items.SHIELD, Items.GLASS_BOTTLE, Items.BUCKET,
-            Items.LANTERN, Items.SPYGLASS, Items.FERMENTED_SPIDER_EYE, Items.PAINTING,
-            Items.ITEM_FRAME, Items.LAPIS_LAZULI, Items.MAP, Items.GOLDEN_APPLE, Items.RABBIT_STEW,
-            Items.COPPER_INGOT, Items.CAMPFIRE, Items.REDSTONE_TORCH, Items.BREAD, Items.ARROW); }
+    private static List<Item> goals() {
+        return HudProtocol.RANDOM_GOAL_IDS.stream().map(Identifier::tryParse)
+                .map(BuiltInRegistries.ITEM::getValue).filter(Objects::nonNull).filter(item -> item != Items.AIR).toList();
+    }
 
     @Override public void onInitialize() {
         HudNetworking.register();
@@ -207,7 +207,7 @@ public final class LanSpeedrun implements ModInitializer {
         final Map<UUID, Spot> returnSpots = new HashMap<>();
         final Set<UUID> rouletteActionBar = new HashSet<>();
         Item goal;
-        LanRoulette<Item> roulette;
+        Roulette<Item> roulette;
         LanRoundClock clock;
         UUID winner;
         String winningName;
@@ -247,8 +247,8 @@ public final class LanSpeedrun implements ModInitializer {
                 return tell(host, "Хозяин мира должен быть жив.", "The host must be alive.");
             }
             goal = item;
-            roulette = choices.isEmpty() ? null : new LanRoulette<>(choices, item, random);
-            clock = new LanRoundClock(200);
+            roulette = choices.isEmpty() ? null : new Roulette<>(choices, item, random);
+            clock = new LanRoundClock(HudProtocol.DEFAULT_COUNTDOWN_SECONDS * 20);
             initialCount = saved.size();
             for (var p : saved) runners.add(p.getUUID());
             lobby.clear();
@@ -410,11 +410,9 @@ public final class LanSpeedrun implements ModInitializer {
 
             HudState state = null;
             if (roulette != null) {
-                int phase = clock.phase() == HudState.PAUSED ? HudState.ROULETTE_PAUSED
-                        : roulette.revealed() ? HudState.REVEALED : HudState.ROLLING;
-                String cards = String.join(",", roulette.cards().stream()
-                        .map(item -> BuiltInRegistries.ITEM.getKey(item).toString()).toList());
-                state = new HudState(phase, roulette.frameMillis(), visibleItem.getDescriptionId(), cards);
+                var frame = HudProtocol.reel(roulette, clock.phase() == HudState.PAUSED,
+                        item -> BuiltInRegistries.ITEM.getKey(item).toString(), Item::getDescriptionId);
+                state = new HudState(frame.phase(), frame.frameMillis(), frame.targetKey(), frame.cards());
             } else if (clock != null) {
                 state = new HudState(clock.phase(),
                         clock.phase() == HudState.COUNTDOWN ? clock.countdownSeconds() * 1000L : elapsed,

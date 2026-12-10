@@ -11,7 +11,7 @@
 ## Сборка и установка
 
 Локально: `mvn -f SpeedrunPlugin/pom.xml clean verify`. Файл появится в
-`SpeedrunPlugin/target/SpeedrunPlugin-1.10.0.jar`.
+`SpeedrunPlugin/target/SpeedrunPlugin-1.11.0.jar`.
 
 GitHub: в **Actions → Build SpeedrunPlugin** открой успешный запуск и скачай
 `SpeedrunPlugin-<номер запуска>` в **Artifacts**. Распакуй архив, положи сам
@@ -52,3 +52,7 @@ GitHub: в **Actions → Build SpeedrunPlugin** открой успешный з
 вместе с Fabric API под Minecraft 26.4. См. [инструкцию клиента](../SpeedrunClient/README.md).
 Сервер отправляет HUD только клиентам, которые его запросили. `hud.enabled: false`
 отключает HUD на сервере и не отключает обычный забег.
+
+Рулетка, цель, таймер, пауза и общий набор случайных целей совпадают в LAN и на Paper 1.11.0.
+На Paper сохранены отдельные настройки отсчёта, модификаторы и отдельные миры. На старых
+установках Paper поставь `game.countdown: 10`, если нужен отсчёт той же длины, что и в LAN.

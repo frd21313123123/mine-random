@@ -1,5 +1,7 @@
 package com.speedrun;
 
+import com.speedrun.shared.HudProtocol;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -7,13 +9,17 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 
 record HudPacket(int phase, long elapsedMillis, String goal, String modifier) {
-    static final int VERSION = 1;
-    static final int IDLE = 0;
-    static final int COUNTDOWN = 1;
-    static final int RUNNING = 2;
-    static final int PAUSED = 3;
+    static final int VERSION = HudProtocol.VERSION;
+    static final int IDLE = HudProtocol.IDLE;
+    static final int COUNTDOWN = HudProtocol.COUNTDOWN;
+    static final int RUNNING = HudProtocol.RUNNING;
+    static final int PAUSED = HudProtocol.PAUSED;
     static final int MAX_STRING_BYTES = 512;
     static final HudPacket INACTIVE = new HudPacket(IDLE, 0, "", "");
+
+    static HudPacket reel(HudProtocol.ReelFrame frame) {
+        return new HudPacket(frame.phase(), frame.frameMillis(), frame.targetKey(), frame.cards());
+    }
 
     byte[] encode() {
         try {
