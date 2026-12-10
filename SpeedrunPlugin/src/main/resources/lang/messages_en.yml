@@ -172,3 +172,15 @@ menu-mod-hotbar-only-desc:
 menu-mod-elytra-mode-desc:
   - "&7Start with elytra"
   - "&7and fireworks"
+
+
+lobby-joined: '&aYou joined the next round.'
+lobby-left: '&eYou left the round or lobby.'
+lobby-status: '&ePlayers: %count%'
+join-help: '&eCommands: /speedrun join, /speedrun leave, /speedrun status. Operator: /speedrun menu or /speedrun start random.'
+no-admin: '&cOnly operators can manage the round.'
+overworld-only: '&cStart the round from an Overworld world.'
+start-failed: '&cCould not start the round. The start was canceled; see the server log.'
+restore-failed: '&cCould not restore your player state. The backup was retained; tell an operator.'
+
+generating-world: '&eGenerating a fresh world for the round…'

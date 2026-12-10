@@ -172,3 +172,15 @@ menu-mod-hotbar-only-desc:
 menu-mod-elytra-mode-desc:
   - "&7Начинаете с элитрами"
   - "&7и фейерверками"
+
+
+lobby-joined: '&aТы записался на следующий забег.'
+lobby-left: '&eТы вышел из забега или списка участников.'
+lobby-status: '&eИгроков: %count%'
+join-help: '&eКоманды: /speedrun join, /speedrun leave, /speedrun status. Оператор: /speedrun menu или /speedrun start random.'
+no-admin: '&cУправлять забегом может только оператор.'
+overworld-only: '&cЗапусти забег из обычного мира.'
+start-failed: '&cНе удалось начать забег. Плагин отменил запуск, подробности в журнале сервера.'
+restore-failed: '&cНе удалось восстановить состояние игрока. Резервная копия сохранена; сообщи оператору.'
+
+generating-world: '&eСоздаю свежий мир для забега…'

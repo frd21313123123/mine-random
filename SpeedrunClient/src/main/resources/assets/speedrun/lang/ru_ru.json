@@ -1,0 +1,10 @@
+{
+  "hud.speedrun.countdown": "СПИДРАН • ПРИГОТОВЬСЯ",
+  "hud.speedrun.running": "СПИДРАН • %s",
+  "hud.speedrun.paused": "СПИДРАН • ПАУЗА %s",
+  "hud.speedrun.target": "Цель: %s",
+  "hud.speedrun.countdown_seconds": "СПИДРАН • СТАРТ ЧЕРЕЗ %s С",
+  "hud.speedrun.roulette_spin": "ВЫБОР ПРЕДМЕТА",
+  "hud.speedrun.roulette_reveal": "ЦЕЛЬ ВЫБРАНА",
+  "hud.speedrun.roulette_paused": "РУЛЕТКА НА ПАУЗЕ"
+}

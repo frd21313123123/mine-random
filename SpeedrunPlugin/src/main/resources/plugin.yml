@@ -1,17 +1,16 @@
 name: SpeedrunPlugin
-version: 1.8.0
+version: 1.11.0
 main: com.speedrun.SpeedrunPlugin
-api-version: '1.21'
+api-version: '26.4'
 description: Item Speedrun Competition Plugin
 author: Randomizer
 
 commands:
   speedrun:
     description: Speedrun competition commands
-    usage: /speedrun <start|stop|pause|resume|status> [args...]
-    permission: speedrun.use
+    usage: /speedrun <join|leave|status|start|stop|pause|resume|menu> [args...]
 
 permissions:
   speedrun.use:
-    description: Allows using speedrun commands
+    description: Allows managing speedrun rounds
     default: op

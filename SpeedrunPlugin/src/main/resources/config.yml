@@ -7,7 +7,7 @@ language: ru
 # Game settings / Настройки игры
 game:
   # Countdown before game starts (seconds) / Отсчёт перед началом игры (секунды)
-  countdown: 20
+  countdown: 10
   
   # Easy mode - disable last-man-standing win condition / 
   # Лёгкий режим - отключить победу последнего выжившего
@@ -33,6 +33,9 @@ fireworks:
 
 # World settings / Настройки мира
 world:
+  # Generate isolated Overworld, Nether and End with a new seed for each round.
+  fresh-each-run: true
+
   # Set time to morning on game start / Установить утро при начале игры
   set-morning: true
   
@@ -69,3 +72,8 @@ modifiers:
     aggressive-animals: true
     hotbar-only: true
     elytra-mode: true
+
+
+# Optional Fabric client HUD. Vanilla clients always retain TAB and chat.
+hud:
+  enabled: true
