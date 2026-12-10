@@ -3,5 +3,8 @@
   "hud.speedrun.running": "SPEEDRUN • %s",
   "hud.speedrun.paused": "SPEEDRUN • PAUSED %s",
   "hud.speedrun.target": "Target: %s",
-  "hud.speedrun.countdown_seconds": "SPEEDRUN • STARTS IN %s S"
+  "hud.speedrun.countdown_seconds": "SPEEDRUN • STARTS IN %s S",
+  "hud.speedrun.roulette_spin": "CHOOSING AN ITEM",
+  "hud.speedrun.roulette_reveal": "TARGET SELECTED",
+  "hud.speedrun.roulette_paused": "ROULETTE PAUSED"
 }

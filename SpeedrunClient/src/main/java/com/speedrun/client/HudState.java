@@ -12,10 +12,18 @@ record HudState(int phase, long elapsedMillis, String targetKey, String modifier
     static final int COUNTDOWN = 1;
     static final int RUNNING = 2;
     static final int PAUSED = 3;
+    static final int ROLLING = 4;
+    static final int REVEALED = 5;
+    static final int ROULETTE_PAUSED = 6;
+
+    boolean isRoulette() { return phase >= ROLLING && phase <= ROULETTE_PAUSED; }
     private static final int MAX_STRING_BYTES = 512;
     private static final int HEADER_BYTES = 14;
     static final int MAX_PAYLOAD_BYTES = HEADER_BYTES + 2 * MAX_STRING_BYTES;
     private static final Pattern TRANSLATION_KEY = Pattern.compile("[a-z0-9._:/-]+");
+
+    private static final Pattern ROULETTE_CARDS =
+            Pattern.compile("[a-z0-9._-]+:[a-z0-9._/-]+(?:,[a-z0-9._-]+:[a-z0-9._/-]+){4}");
 
     static HudState decode(byte[] payload) {
         if (payload.length < HEADER_BYTES || payload.length > MAX_PAYLOAD_BYTES) return null;
@@ -23,11 +31,12 @@ record HudState(int phase, long elapsedMillis, String targetKey, String modifier
         int version = Byte.toUnsignedInt(data.get());
         int phase = Byte.toUnsignedInt(data.get());
         long elapsedMillis = data.getLong();
-        if (version != VERSION || phase > PAUSED || elapsedMillis < 0) return null;
+        if (version != VERSION || phase > ROULETTE_PAUSED || elapsedMillis < 0) return null;
         try {
             String targetKey = readString(data);
             String modifier = readString(data);
             if (data.hasRemaining() || (phase != INACTIVE && !TRANSLATION_KEY.matcher(targetKey).matches())) return null;
+            if (phase >= ROLLING && (elapsedMillis > 2_000 || !ROULETTE_CARDS.matcher(modifier).matches())) return null;
             return new HudState(phase, elapsedMillis, targetKey, modifier);
         } catch (IllegalArgumentException | CharacterCodingException malformed) {
             return null;

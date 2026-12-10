@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.network.protocol.game.ClientboundTabListPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -145,8 +146,10 @@ public final class LanSpeedrun implements ModInitializer {
         if (s.clock != null) return tell(p, "Забег уже идёт.", "A run is already in progress.");
         String key = query.trim().toLowerCase(Locale.ROOT);
         Item goal;
+        List<Item> choices = List.of();
         if (key.equals("random") || key.equals("случайный")) {
-            var choices = goals().stream().filter(i -> i.isEnabled(p.level().enabledFeatures())).toList();
+            choices = goals().stream().filter(i -> i.isEnabled(p.level().enabledFeatures())).toList();
+            if (choices.isEmpty()) return tell(p, "Нет доступных предметов.", "No eligible items.");
             goal = choices.get(s.random.nextInt(choices.size()));
         } else {
             Identifier id = Identifier.tryParse(key);
@@ -155,7 +158,7 @@ public final class LanSpeedrun implements ModInitializer {
         if (goal == null || goal == Items.AIR || goal == Items.BEDROCK || goal == Items.BARRIER || !goal.isEnabled(p.level().enabledFeatures())) {
             return tell(p, "Неизвестный или недоступный предмет.", "Unknown or unavailable item.");
         }
-        return s.begin(p, goal);
+        return s.begin(p, goal, choices);
     }
 
     private static int stop(CommandSourceStack src) {
@@ -202,7 +205,9 @@ public final class LanSpeedrun implements ModInitializer {
         final Set<UUID> runners = new LinkedHashSet<>();
         final LanHudAudience hud = new LanHudAudience();
         final Map<UUID, Spot> returnSpots = new HashMap<>();
+        final Set<UUID> rouletteActionBar = new HashSet<>();
         Item goal;
+        LanRoulette<Item> roulette;
         LanRoundClock clock;
         UUID winner;
         String winningName;
@@ -218,7 +223,7 @@ public final class LanSpeedrun implements ModInitializer {
 
         int size() { return clock == null ? lobby.size() : runners.size(); }
 
-        int begin(ServerPlayer host, Item item) {
+        int begin(ServerPlayer host, Item item, List<Item> choices) {
             lobby.add(host.getUUID());
             var selected = lobby.stream().map(server.getPlayerList()::getPlayer)
                     .filter(Objects::nonNull).filter(ServerPlayer::isAlive).toList();
@@ -242,6 +247,7 @@ public final class LanSpeedrun implements ModInitializer {
                 return tell(host, "Хозяин мира должен быть жив.", "The host must be alive.");
             }
             goal = item;
+            roulette = choices.isEmpty() ? null : new LanRoulette<>(choices, item, random);
             clock = new LanRoundClock(200);
             initialCount = saved.size();
             for (var p : saved) runners.add(p.getUUID());
@@ -250,8 +256,7 @@ public final class LanSpeedrun implements ModInitializer {
                 saved.forEach(p -> {
                     enterSpectator(p);
                     LanSnapshot.begin(p);
-                    p.sendSystemMessage(Component.literal(ru(p) ? "Цель: " : "Target: ")
-                            .append(Component.translatable(item.getDescriptionId())));
+                    if (roulette == null) announceGoal(p);
                 });
             } catch (RuntimeException e) {
                 LOG.error("Could not prepare LAN round; restoring players", e);
@@ -260,6 +265,11 @@ public final class LanSpeedrun implements ModInitializer {
             }
             updateHud();
             return 1;
+        }
+
+        private void announceGoal(ServerPlayer p) {
+            p.sendSystemMessage(Component.literal(ru(p) ? "Цель: " : "Target: ")
+                    .append(Component.translatable(goal.getDescriptionId())));
         }
 
         private record Spot(net.minecraft.server.level.ServerLevel level, double x, double y, double z, float yaw, float pitch) {}
@@ -293,6 +303,18 @@ public final class LanSpeedrun implements ModInitializer {
         }
 
         void tick() {
+            if (roulette != null) {
+                int oldFrame = roulette.frameMillis();
+                Item oldCenter = roulette.center();
+                if (clock.phase() != HudState.PAUSED && roulette.tick()) {
+                    roulette = null;
+                    players().forEach(this::announceGoal);
+                    updateHud();
+                } else if (oldFrame != roulette.frameMillis() || oldCenter != roulette.center() || ++ticks % 10 == 0) {
+                    updateHud();
+                }
+                return;
+            }
             if (clock != null) {
                 if (clock.tick(System.nanoTime())) {
                     for (var p : players()) {
@@ -312,6 +334,7 @@ public final class LanSpeedrun implements ModInitializer {
             var id = p.getUUID();
             if (!runners.remove(id)) return;
             clearTab(p);
+            clearRouletteBar(p);
             if (restoreNow) { returnToSpot(p); restore(p); }
             else returnSpots.remove(id);
             if (clock == null || winner != null) return;
@@ -327,6 +350,7 @@ public final class LanSpeedrun implements ModInitializer {
             runners.clear();
             clock = null;
             goal = null;
+            roulette = null;
             winner = null;
             winningName = null;
             for (var p : participants) {
@@ -361,27 +385,55 @@ public final class LanSpeedrun implements ModInitializer {
 
         void updateHud() {
             long elapsed = clock == null ? 0 : clock.elapsed(System.nanoTime());
+            Item visibleItem = roulette == null ? goal : roulette.center();
             for (var p : players()) {
-                var target = Component.literal(ru(p) ? "Цель: " : "Target: ")
-                        .append(Component.translatable(goal.getDescriptionId()));
+                boolean capable = ServerPlayNetworking.canSend(p, HudNetworking.StatePayload.TYPE);
+                String label = roulette == null ? (ru(p) ? "Цель: " : "Target: ")
+                        : roulette.revealed() ? (ru(p) ? "Выпало: " : "Selected: ")
+                        : (ru(p) ? "Рулетка: " : "Roulette: ");
+                var target = Component.literal(label).append(Component.translatable(visibleItem.getDescriptionId()));
                 String display = switch (clock.phase()) {
-                    case HudState.COUNTDOWN -> (ru(p) ? "Старт через " : "Starts in ") + clock.countdownSeconds();
+                    case HudState.COUNTDOWN -> roulette == null
+                            ? (ru(p) ? "Старт через " : "Starts in ") + clock.countdownSeconds()
+                            : (ru(p) ? "Выбор цели" : "Choosing a target");
                     case HudState.PAUSED -> (ru(p) ? "Пауза  " : "Paused  ") + time(elapsed);
                     default -> time(elapsed);
                 };
                 p.connection.send(new ClientboundTabListPacket(target, Component.literal(display)));
+                if (roulette != null && !capable) {
+                    p.connection.send(new ClientboundSetActionBarTextPacket(target));
+                    rouletteActionBar.add(p.getUUID());
+                } else {
+                    clearRouletteBar(p);
+                }
             }
-            // The round is public in this LAN world. Modded spectators and guests
-            // who connect mid-round get the same read-only display as participants.
-            HudState state = clock == null ? null : new HudState(clock.phase(),
-                    clock.phase() == HudState.COUNTDOWN ? clock.countdownSeconds() * 1000L : elapsed,
-                    goal.getDescriptionId(), "");
+
+            HudState state = null;
+            if (roulette != null) {
+                int phase = clock.phase() == HudState.PAUSED ? HudState.ROULETTE_PAUSED
+                        : roulette.revealed() ? HudState.REVEALED : HudState.ROLLING;
+                String cards = String.join(",", roulette.cards().stream()
+                        .map(item -> BuiltInRegistries.ITEM.getKey(item).toString()).toList());
+                state = new HudState(phase, roulette.frameMillis(), visibleItem.getDescriptionId(), cards);
+            } else if (clock != null) {
+                state = new HudState(clock.phase(),
+                        clock.phase() == HudState.COUNTDOWN ? clock.countdownSeconds() * 1000L : elapsed,
+                        goal.getDescriptionId(), "");
+            }
+            // Participants and late-joining modded spectators see the same server-selected strip.
             for (var p : server.getPlayerList().getPlayers()) {
                 boolean capable = ServerPlayNetworking.canSend(p, HudNetworking.StatePayload.TYPE);
                 HudState packet = hud.next(p.getUUID(), capable, state);
                 if (packet != null) {
                     ServerPlayNetworking.send(p, new HudNetworking.StatePayload(packet));
                 }
+                if (roulette == null) clearRouletteBar(p);
+            }
+        }
+
+        private void clearRouletteBar(ServerPlayer p) {
+            if (rouletteActionBar.remove(p.getUUID()) && p.connection != null) {
+                p.connection.send(new ClientboundSetActionBarTextPacket(Component.empty()));
             }
         }
 

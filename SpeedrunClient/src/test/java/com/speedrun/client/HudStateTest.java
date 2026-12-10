@@ -26,6 +26,17 @@ final class HudStateTest {
     }
 
     @Test
+    void acceptsFiveRouletteCardsWithoutChangingPaperWireFormat() throws IOException {
+        String cards = "minecraft:paper,minecraft:oak_log,minecraft:diamond,minecraft:brick,minecraft:bow";
+        HudState state = HudState.decode(frame(1, HudState.ROLLING, 350, utf8("item.minecraft.diamond"), utf8(cards)));
+        assertNotNull(state);
+        assertTrue(state.isRoulette());
+        assertEquals(cards, state.modifier());
+        assertNull(HudState.decode(frame(1, HudState.ROLLING, 3_000, utf8("item.minecraft.diamond"), utf8(cards))));
+        assertNull(HudState.decode(frame(1, HudState.ROLLING, 350, utf8("item.minecraft.diamond"), utf8("minecraft:diamond"))));
+    }
+
+    @Test
     void toleratesNoInvalidFrames() throws IOException {
         byte[] valid = frame(1, 2, 0, utf8("item.minecraft.diamond"), utf8(""));
         for (int length = 0; length < valid.length; length++) {
