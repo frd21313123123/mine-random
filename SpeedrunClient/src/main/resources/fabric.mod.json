@@ -3,11 +3,13 @@
   "id": "speedrun_client",
   "version": "${version}",
   "name": "Speedrun Client",
-  "description": "Optional heads-up display for the SpeedrunPlugin Paper server.",
+  "description": "Host LAN speedruns or use the optional HUD on a SpeedrunPlugin server.",
   "environment": "client",
   "entrypoints": {
+    "main": ["com.speedrun.client.LanSpeedrun"],
     "client": ["com.speedrun.client.SpeedrunClient"]
   },
+  "mixins": ["speedrun_lan.mixins.json"],
   "depends": {
     "fabricloader": ">=0.20.1",
     "fabric-api": ">=0.169.3",

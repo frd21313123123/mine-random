@@ -108,6 +108,8 @@ jobs:
           jar tf "${jars[0]}" > jar-contents.txt
           grep -Fxq 'fabric.mod.json' jar-contents.txt
           grep -Fxq 'com/speedrun/client/SpeedrunClient.class' jar-contents.txt
+          grep -Fxq 'com/speedrun/client/LanSpeedrun.class' jar-contents.txt
+          grep -Fxq 'speedrun_lan.mixins.json' jar-contents.txt
           grep -Fxq 'assets/speedrun/lang/en_us.json' jar-contents.txt
           grep -Fxq 'assets/speedrun/lang/ru_ru.json' jar-contents.txt
           mkdir -p build/verified
