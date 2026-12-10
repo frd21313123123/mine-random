@@ -62,8 +62,9 @@ jobs:
           name: SpeedrunPlugin-${{ github.run_number }}
           path: SpeedrunPlugin/target/SpeedrunPlugin-*.jar
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
           compression-level: 0
+          overwrite: true
 
   build-client:
     name: Fabric client mod
@@ -123,5 +124,55 @@ jobs:
           name: SpeedrunClient-${{ github.run_number }}
           path: SpeedrunClient/build/verified/SpeedrunClient-*.jar
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
           compression-level: 0
+          overwrite: true
+
+  package:
+    name: Full Paper + Fabric build
+    needs: [build-server, build-client]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out installation guides
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download the verified Paper JAR
+        uses: actions/download-artifact@v8
+        with:
+          name: SpeedrunPlugin-${{ github.run_number }}
+          path: build/package-input/paper
+          digest-mismatch: error
+
+      - name: Download the verified Fabric JAR
+        uses: actions/download-artifact@v8
+        with:
+          name: SpeedrunClient-${{ github.run_number }}
+          path: build/package-input/fabric
+          digest-mismatch: error
+
+      - name: Create and verify the full ZIP
+        shell: bash
+        run: bash scripts/package-build.sh build/package-input/paper build/package-input/fabric "build/Speedrun-Full-MC26.4-${GITHUB_RUN_NUMBER}.zip"
+
+      - name: Upload the full build
+        id: bundle
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/Speedrun-Full-MC26.4-${{ github.run_number }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      - name: Show the download in the run summary
+        env:
+          URL: ${{ steps.bundle.outputs.artifact-url }}
+        run: |
+          {
+            echo '## Full Minecraft Java 26.4 build'
+            printf '[Download Paper + Fabric ZIP](%s)\n\n' "$URL"
+            echo 'Both tested JARs, installation guides, build metadata and SHA-256 checksums.'
+          } >> "$GITHUB_STEP_SUMMARY"
