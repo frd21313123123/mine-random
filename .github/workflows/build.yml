@@ -1,4 +1,4 @@
-name: Build SpeedrunPlugin
+name: Build Speedrun server and client
 
 on:
   push:
@@ -16,7 +16,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-server:
+    name: Paper server plugin
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -59,6 +60,64 @@ jobs:
         with:
           name: SpeedrunPlugin-${{ github.run_number }}
           path: SpeedrunPlugin/target/SpeedrunPlugin-*.jar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  build-client:
+    name: Fabric client mod
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle 9.8.0
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.0'
+
+      - name: Build and test
+        working-directory: SpeedrunClient
+        run: gradle --no-daemon clean build
+
+      - name: Verify the client mod JAR
+        working-directory: SpeedrunClient
+        shell: bash
+        run: |
+          shopt -s nullglob
+          jars=()
+          for f in build/libs/SpeedrunClient-*.jar; do
+            case "$f" in
+              *-sources.jar|*-javadoc.jar|*-dev.jar) ;;
+              *) jars+=("$f") ;;
+            esac
+          done
+          if (( ${#jars[@]} != 1 )); then
+            echo "Expected exactly one distributable client mod JAR, got ${#jars[@]}" >&2
+            exit 1
+          fi
+          jar tf "${jars[0]}" > jar-contents.txt
+          grep -Fxq 'fabric.mod.json' jar-contents.txt
+          grep -Fxq 'com/speedrun/client/SpeedrunClient.class' jar-contents.txt
+          grep -Fxq 'assets/speedrun/lang/en_us.json' jar-contents.txt
+          grep -Fxq 'assets/speedrun/lang/ru_ru.json' jar-contents.txt
+          mkdir -p build/verified
+          cp -- "${jars[0]}" build/verified/
+
+      - name: Upload the client mod JAR
+        uses: actions/upload-artifact@v7
+        with:
+          name: SpeedrunClient-${{ github.run_number }}
+          path: SpeedrunClient/build/verified/SpeedrunClient-*.jar
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

@@ -1,0 +1,6 @@
+{
+  "hud.speedrun.countdown": "СПИДРАН • ПРИГОТОВЬСЯ",
+  "hud.speedrun.running": "СПИДРАН • %s",
+  "hud.speedrun.paused": "СПИДРАН • ПАУЗА %s",
+  "hud.speedrun.target": "Цель: %s"
+}

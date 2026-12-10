@@ -11,7 +11,7 @@
 ## Сборка и установка
 
 Локально: `mvn -f SpeedrunPlugin/pom.xml clean verify`. Файл появится в
-`SpeedrunPlugin/target/SpeedrunPlugin-1.9.1.jar`.
+`SpeedrunPlugin/target/SpeedrunPlugin-1.10.0.jar`.
 
 GitHub: в **Actions → Build SpeedrunPlugin** открой успешный запуск и скачай
 `SpeedrunPlugin-<номер запуска>` в **Artifacts**. Распакуй архив, положи сам
@@ -43,3 +43,12 @@ GitHub: в **Actions → Build SpeedrunPlugin** открой успешный з
 Сервер перезапускать не нужно. После восстановления игроков плагин выгружает временные
 миры и удаляет только подтверждённые папки этого забега. Главный мир сервера не пересоздаётся.
 `world.fresh-each-run: false` возвращает игру в обычном мире, без сброса карты.
+
+## Необязательный HUD
+
+В `plugins/` сервера нужен только `SpeedrunPlugin`. Игроки без мода заходят и
+играют как обычно: цель и время есть в TAB, команды не меняются.
+Необязательный клиентский `SpeedrunClient` устанавливается в `.minecraft/mods/`
+вместе с Fabric API под Minecraft 26.4. См. [инструкцию клиента](../SpeedrunClient/README.md).
+Сервер отправляет HUD только клиентам, которые его запросили. `hud.enabled: false`
+отключает HUD на сервере и не отключает обычный забег.

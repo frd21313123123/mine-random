@@ -73,3 +73,7 @@ modifiers:
     hotbar-only: true
     elytra-mode: true
 
+
+# Optional Fabric client HUD. Vanilla clients always retain TAB and chat.
+hud:
+  enabled: true

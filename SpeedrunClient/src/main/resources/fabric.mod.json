@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "speedrun_client",
+  "version": "${version}",
+  "name": "Speedrun Client",
+  "description": "Optional heads-up display for the SpeedrunPlugin Paper server.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.speedrun.client.SpeedrunClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "fabric-api": ">=0.169.3",
+    "minecraft": "26.4",
+    "java": ">=25"
+  }
+}

@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.speedrun</groupId>
     <artifactId>SpeedrunPlugin</artifactId>
-    <version>1.9.1</version>
+    <version>1.10.0</version>
     <packaging>jar</packaging>
     <name>SpeedrunPlugin</name>
     <description>Item Speedrun Competition Plugin</description>
@@ -25,6 +25,12 @@
             <artifactId>paper-api</artifactId>
             <version>26.4.build.58-alpha</version>
             <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.13.4</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
     <build>

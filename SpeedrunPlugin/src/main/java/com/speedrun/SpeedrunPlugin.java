@@ -177,6 +177,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     private long roundId;
     private boolean winnerClaimed;
     private boolean startQueued;
+    private HudBridge hud;
     private WeatherSnapshot worldWeather;
 
     private record WeatherSnapshot(boolean rain, boolean thunder, int weather, int thunderTicks, int clear) {}
@@ -203,6 +204,10 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         loadConfiguration();
 
         getServer().getPluginManager().registerEvents(this, this);
+        if (getConfig().getBoolean("hud.enabled", true)) {
+            hud = new HudBridge(this, this::hudStatus);
+            hud.open();
+        }
         getLogger().info("SpeedrunPlugin enabled! Use /speedrun <item_id> to start.");
     }
 
@@ -292,6 +297,10 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        if (hud != null) {
+            hud.close();
+            hud = null;
+        }
         stopGame();
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (hasBackup(player)) restorePlayer(player);
@@ -2444,6 +2453,7 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
+        if (hud != null) hud.disconnect(uuid);
         lobby.remove(uuid);
         if (!activePlayers.remove(uuid)) return;
         releasePlayer(player);
@@ -2661,6 +2671,15 @@ public class SpeedrunPlugin extends JavaPlugin implements Listener {
         long minutes = seconds / 60;
         seconds = seconds % 60;
         return String.format("%02d:%02d", minutes, seconds);
+    }
+
+    private HudPacket hudStatus(Player player) {
+        if (!isRoundPlayer(player) || targetItem == null) return HudPacket.INACTIVE;
+        int phase = gamePaused ? HudPacket.PAUSED : gameStarted ? HudPacket.RUNNING : HudPacket.COUNTDOWN;
+        long elapsed = !gameStarted ? 0
+                : gamePaused ? pauseElapsedTime : Math.max(0, System.currentTimeMillis() - startTime);
+        return new HudPacket(phase, elapsed, new ItemStack(targetItem).translationKey(),
+                ChatColor.stripColor(getModifierDisplayName()));
     }
 
     private Component renderTabHeader(Material material, String modifier) {
