@@ -2,5 +2,6 @@
   "hud.speedrun.countdown": "SPEEDRUN • GET READY",
   "hud.speedrun.running": "SPEEDRUN • %s",
   "hud.speedrun.paused": "SPEEDRUN • PAUSED %s",
-  "hud.speedrun.target": "Target: %s"
+  "hud.speedrun.target": "Target: %s",
+  "hud.speedrun.countdown_seconds": "SPEEDRUN • STARTS IN %s S"
 }

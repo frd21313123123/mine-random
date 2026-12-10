@@ -56,11 +56,10 @@ public final class LanSpeedrun implements ModInitializer {
                     .then(literal("pause").requires(LanSpeedrun::owner).executes(ctx -> pause(ctx.getSource(), true)))
                     .then(literal("resume").requires(LanSpeedrun::owner).executes(ctx -> pause(ctx.getSource(), false))));
         });
-        ServerPlayNetworking.registerGlobalReceiver(HudNetworking.HelloPayload.TYPE, (payload, context) -> {
-            var server = context.server();
-            var id = context.player().getUUID();
-            if (!server.isDedicatedServer()) server.execute(() -> session(server).hudClients.add(id));
-        });
+        // Keep the legacy hello channel, but LAN delivery follows Fabric's negotiated
+        // receive capability, not a second handshake or a client's runner status.
+        ServerPlayNetworking.registerGlobalReceiver(HudNetworking.HelloPayload.TYPE, (payload, context) -> {});
+
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             var session = GAMES.get(server);
             if (session != null) session.tick();
@@ -73,8 +72,7 @@ public final class LanSpeedrun implements ModInitializer {
             if (session != null) {
                 UUID id = handler.player.getUUID();
                 session.lobby.remove(id);
-                session.hudClients.remove(id);
-                session.sentHud.remove(id);
+                session.hud.disconnect(id);
                 session.remove(handler.player, true);
             }
         });
@@ -180,6 +178,7 @@ public final class LanSpeedrun implements ModInitializer {
             s.clock.resume(System.nanoTime());
             if (s.clock.phase() == HudState.RUNNING) s.players().forEach(s::returnToPlay);
         }
+        s.updateHud();
         return 1;
     }
 
@@ -201,8 +200,7 @@ public final class LanSpeedrun implements ModInitializer {
         final Random random = new Random();
         final Set<UUID> lobby = new LinkedHashSet<>();
         final Set<UUID> runners = new LinkedHashSet<>();
-        final Set<UUID> hudClients = new HashSet<>();
-        final Set<UUID> sentHud = new HashSet<>();
+        final LanHudAudience hud = new LanHudAudience();
         final Map<UUID, Spot> returnSpots = new HashMap<>();
         Item goal;
         LanRoundClock clock;
@@ -373,16 +371,16 @@ public final class LanSpeedrun implements ModInitializer {
                 };
                 p.connection.send(new ClientboundTabListPacket(target, Component.literal(display)));
             }
-            for (var id : List.copyOf(hudClients)) {
-                var p = server.getPlayerList().getPlayer(id);
-                if (p == null) { hudClients.remove(id); sentHud.remove(id); continue; }
-                if (!ServerPlayNetworking.canSend(p, HudNetworking.StatePayload.TYPE)) continue;
-                if (clock != null && runners.contains(id)) {
-                    ServerPlayNetworking.send(p, new HudNetworking.StatePayload(
-                            new HudState(clock.phase(), elapsed, goal.getDescriptionId(), "")));
-                    sentHud.add(id);
-                } else if (sentHud.remove(id)) {
-                    ServerPlayNetworking.send(p, new HudNetworking.StatePayload(new HudState(0, 0, "", "")));
+            // The round is public in this LAN world. Modded spectators and guests
+            // who connect mid-round get the same read-only display as participants.
+            HudState state = clock == null ? null : new HudState(clock.phase(),
+                    clock.phase() == HudState.COUNTDOWN ? clock.countdownSeconds() * 1000L : elapsed,
+                    goal.getDescriptionId(), "");
+            for (var p : server.getPlayerList().getPlayers()) {
+                boolean capable = ServerPlayNetworking.canSend(p, HudNetworking.StatePayload.TYPE);
+                HudState packet = hud.next(p.getUUID(), capable, state);
+                if (packet != null) {
+                    ServerPlayNetworking.send(p, new HudNetworking.StatePayload(packet));
                 }
             }
         }

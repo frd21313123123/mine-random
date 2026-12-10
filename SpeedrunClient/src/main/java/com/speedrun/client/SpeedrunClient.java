@@ -33,7 +33,7 @@ public final class SpeedrunClient implements ClientModInitializer {
     public void onInitializeClient() {
         // Fabric announces this registered receiver to the server when PLAY starts.
         ClientPlayNetworking.registerGlobalReceiver(StatePayload.TYPE, (payload, context) -> {
-            if (sentHello && context.client().getConnection() == connection && payload.state() != null) {
+            if (connection != null && context.client().getConnection() == connection && payload.state() != null) {
                 accept(payload.state());
             }
         });
@@ -71,7 +71,9 @@ public final class SpeedrunClient implements ClientModInitializer {
         String timer = String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
         List<Component> display = new ArrayList<>(3);
         display.add(switch (state.phase()) {
-            case HudState.COUNTDOWN -> Component.translatable("hud.speedrun.countdown");
+            case HudState.COUNTDOWN -> seconds > 0
+                    ? Component.translatable("hud.speedrun.countdown_seconds", seconds)
+                    : Component.translatable("hud.speedrun.countdown");
             case HudState.PAUSED -> Component.translatable("hud.speedrun.paused", timer);
             default -> Component.translatable("hud.speedrun.running", timer);
         });
